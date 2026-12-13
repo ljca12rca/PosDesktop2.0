@@ -27,6 +27,7 @@ public final class PosApiClient {
 
     private static final Duration API_CONNECT_TIMEOUT = Duration.ofSeconds(3);
     private static final Duration API_REQUEST_TIMEOUT = Duration.ofSeconds(4);
+    private static final Duration DIAN_LOOKUP_TIMEOUT = Duration.ofSeconds(10);
     // La API espera a Dataico y puede reintentar una vez: cada intento admite 5 s de conexión y 30 s de lectura.
     private static final Duration ELECTRONIC_INVOICE_REQUEST_TIMEOUT = Duration.ofSeconds(90);
     private static final String AUTH_HEADER = "X-Pos-Auth";
@@ -168,6 +169,11 @@ public final class PosApiClient {
         }).data();
     }
 
+    public SeparadoDetalleResponse actualizarSeparado(String separadoId, ActualizarSeparadoRequest request) {
+        return put("/separados/" + encode(separadoId), request,
+                new TypeReference<ApiResponseEnvelope<SeparadoDetalleResponse>>() { }).data();
+    }
+
     public SeparadoDetalleResponse registrarAbonoSeparado(String separadoId, RegistrarAbonoSeparadoRequest request) {
         return post(
                 "/separados/" + encode(separadoId) + "/abonos",
@@ -216,28 +222,35 @@ public final class PosApiClient {
     }
 
     public ClienteElectronicoResponse buscarConsumidorFinal() {
-        return buscarClientesElectronicos("222222222222").stream()
-                .filter(cliente -> "222222222222".equals(cliente.identificacion())
-                        && "CC".equalsIgnoreCase(cliente.tipoIdentificacion())
-                        && cliente.id() != null && !cliente.id().isBlank())
-                .findFirst()
-                .orElseThrow(() -> new PosApiException("El cliente Consumidor final no está disponible."));
+        ClienteElectronicoResponse cliente = post("/clientes-electronicos/consumidor-final", new EmptyRequest(),
+                new TypeReference<ApiResponseEnvelope<ClienteElectronicoResponse>>() { }).data();
+        if (cliente == null || !"222222222222".equals(cliente.identificacion())
+                || !"CC".equalsIgnoreCase(cliente.tipoIdentificacion())
+                || cliente.id() == null || cliente.id().isBlank()) {
+            throw new PosApiException("La API no devolvió un Consumidor final válido. Actualiza también la API del POS.");
+        }
+        return cliente;
     }
 
     public ConsultaDianResponse consultarClienteEnDian(String tipoIdentificacion, String identificacion) {
-        return get(
+        long started = System.nanoTime();
+        try {
+            return get(
                 "/clientes-electronicos/consulta-dian?tipoIdentificacion=" + encode(tipoIdentificacion)
                         + "&identificacion=" + encode(identificacion),
                 new TypeReference<ApiResponseEnvelope<ConsultaDianResponse>>() {
-                }
-        ).data();
+                }, DIAN_LOOKUP_TIMEOUT
+            ).data();
+        } finally {
+            DesktopPerformanceLog.completed("dian.consulta-api", started);
+        }
     }
 
     public ConsultaDianResponse consultarClienteEnDian(String identificacion) {
         return get(
                 "/clientes-electronicos/consulta-dian?identificacion=" + encode(identificacion),
                 new TypeReference<ApiResponseEnvelope<ConsultaDianResponse>>() {
-                }
+                }, DIAN_LOOKUP_TIMEOUT
         ).data();
     }
 
@@ -350,9 +363,13 @@ public final class PosApiClient {
     }
 
     private <T> ApiResponseEnvelope<T> get(String path, TypeReference<ApiResponseEnvelope<T>> typeReference) {
+        return get(path, typeReference, API_REQUEST_TIMEOUT);
+    }
+
+    private <T> ApiResponseEnvelope<T> get(String path, TypeReference<ApiResponseEnvelope<T>> typeReference, Duration timeout) {
         HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + path))
-                .timeout(API_REQUEST_TIMEOUT)
+                .timeout(timeout)
                 .GET()
                 .header("Accept", "application/json");
         applyAuthHeader(builder);
@@ -633,6 +650,9 @@ public final class PosApiClient {
     ) {
     }
 
+    public record ActualizarSeparadoRequest(String cliente, String telefonoCliente, String correoCliente,
+            String descripcionArticulos, BigDecimal valorTotal, String observacion, BigDecimal valorTotalOriginal) { }
+
     public record RegistrarSeparadoRequest(
             String cliente,
             String telefonoCliente,
@@ -640,7 +660,8 @@ public final class PosApiClient {
             BigDecimal valorTotal,
             BigDecimal abonoInicial,
             String observacion,
-            String medioPago
+            String medioPago,
+            String correoCliente
     ) {
     }
 
@@ -932,7 +953,8 @@ public final class PosApiClient {
             LocalDate fechaSeparacion,
             LocalDate fechaEntrega,
             String observacion,
-            List<AbonoSeparadoResponse> abonos
+            List<AbonoSeparadoResponse> abonos,
+            String correoCliente
     ) {
     }
 

@@ -1,0 +1,62 @@
+# Primera instalacion manual: copiar antes de abrir el POS.
+# No usar para reemplazar la configuracion de una instalacion existente.
+spring:
+  application:
+    name: posdesktop-backend
+  datasource:
+    url: jdbc:postgresql://localhost:15432/posdesktop
+    username: postgres
+    password: 'pos123'
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: update
+  flyway:
+    enabled: false
+  mongodb:
+    host: localhost
+    port: 27018
+    database: posdesktop_media
+    username: pos
+    password: 'pos123'
+    authentication-database: admin
+
+server:
+  port: 8083
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+pos:
+  configuracion:
+    # El boton de configuracion permanece oculto.
+    password: ''
+  timezone: America/Bogota
+  ventas:
+    local-prefix: VTA
+  api:
+    application-name: POS Desktop API
+    version: v1
+    environment: local
+    desktop-mock-enabled: true
+    documentos:
+      storage-root: ${user.home}/posdesktop-media
+  auth:
+    session-hours: 12
+  facturacion-electronica:
+    dataico:
+      enabled: false
+      base-url: https://api.dataico.com/direct/dataico_api/v2
+      account-id: ''
+      auth-token: ''
+      configured-auth-token: ''
+      prefix: ''
+      resolution-number: ''
+      initial-number: ''
+      flexible: true
+      environment: PRUEBAS
+      connect-timeout: 5s
+      read-timeout: 30s

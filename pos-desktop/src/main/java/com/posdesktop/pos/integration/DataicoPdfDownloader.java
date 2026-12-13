@@ -14,7 +14,7 @@ import java.time.Duration;
 
 /** Descarga el documento original sin enviar credenciales del POS al servidor del PDF. */
 public final class DataicoPdfDownloader {
-    private final HttpClient httpClient = HttpClient.newBuilder()
+    private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
@@ -29,7 +29,13 @@ public final class DataicoPdfDownloader {
                 .timeout(Duration.ofSeconds(60))
                 .header("Accept", "application/pdf")
                 .GET().build();
-        HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
+        long started = System.nanoTime();
+        HttpResponse<byte[]> response;
+        try {
+            response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofByteArray());
+        } finally {
+            DesktopPerformanceLog.completed("pdf.descarga", started);
+        }
         if (response.statusCode() != 200) {
             throw new IOException("No se pudo descargar el PDF de Dataico (HTTP " + response.statusCode() + ").");
         }

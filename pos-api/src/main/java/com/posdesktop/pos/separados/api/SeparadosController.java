@@ -7,6 +7,7 @@ import com.posdesktop.pos.auth.web.RequiresPermissions;
 import com.posdesktop.pos.modelo.enumeraciones.EstadoSeparado;
 import com.posdesktop.pos.separados.api.dto.RegistrarAbonoSeparadoRequest;
 import com.posdesktop.pos.separados.api.dto.RegistrarSeparadoRequest;
+import com.posdesktop.pos.separados.api.dto.ActualizarSeparadoRequest;
 import com.posdesktop.pos.separados.api.dto.SeparadoDetalleResponse;
 import com.posdesktop.pos.separados.api.dto.SeparadoListadoResponse;
 import com.posdesktop.pos.separados.service.SeparadosService;
@@ -21,6 +22,7 @@ import java.util.UUID;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -86,6 +88,15 @@ public class SeparadosController {
                 httpRequest.getRequestURI(),
                 separadosService.registrarSeparado(request, session)
         );
+    }
+
+    @PutMapping("/{separadoId}")
+    @RequiresPermissions(PermisosSistema.SEPARADOS_EDIT)
+    public ApiResponse<SeparadoDetalleResponse> actualizarSeparado(
+            @PathVariable UUID separadoId, @Valid @RequestBody ActualizarSeparadoRequest request,
+            HttpServletRequest httpRequest) {
+        return ApiResponse.success("Separado actualizado correctamente.", httpRequest.getRequestURI(),
+                separadosService.actualizarSeparado(separadoId, request));
     }
 
     @PostMapping("/{separadoId}/abonos")

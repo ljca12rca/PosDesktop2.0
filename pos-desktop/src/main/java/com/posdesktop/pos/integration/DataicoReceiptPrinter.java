@@ -28,14 +28,17 @@ public final class DataicoReceiptPrinter {
     }
 
     public String imprimir(String pdfUrl, String numero) throws IOException, InterruptedException, PrinterException {
+        long started = System.nanoTime();
         PrinterJob job = printerJobs.get();
         var service = job.getPrintService();
         if (service == null) {
             throw new PrinterException("No hay una impresora predeterminada disponible. Configúrala en el sistema.");
         }
+        DesktopPerformanceLog.completed("impresion_listado.seleccion_impresora", started);
         Path temporal = Files.createTempFile("factura-dataico-", ".pdf");
         try {
             new DataicoPdfDownloader().descargar(pdfUrl, temporal);
+            long preparation = System.nanoTime();
             try (var document = Loader.loadPDF(temporal.toFile())) {
                 if (!document.getCurrentAccessPermission().canPrint()) {
                     throw new PrinterException("El PDF de Dataico no permite impresión.");
@@ -58,7 +61,13 @@ public final class DataicoReceiptPrinter {
                     pages.append(printable, job.validatePage(format));
                 }
                 job.setPageable(pages);
-                job.print();
+                DesktopPerformanceLog.completed("impresion_listado.preparacion_pdf", preparation);
+                long spool = System.nanoTime();
+                try {
+                    job.print();
+                } finally {
+                    DesktopPerformanceLog.completed("impresion_listado.envio_cola", spool);
+                }
                 return service.getName();
             }
         } finally {

@@ -104,13 +104,14 @@ public class DataicoFacturacionElectronicaProvider implements ProveedorFacturaci
 
     @Override
     public TerceroDian consultarTerceroDian(String tipoIdentificacion, String identificacion) {
-        return consultarTerceroDian(tipoIdentificacion, identificacion, conexion());
+        return consultarTerceroDian(tipoIdentificacion, identificacion, conexion(true));
     }
 
     private TerceroDian consultarTerceroDian(String tipoIdentificacion, String identificacion, Conexion conexion) {
         if (tipoIdentificacion == null || tipoIdentificacion.isBlank() || identificacion == null || identificacion.isBlank()) {
             throw new IllegalArgumentException("El tipo y número de identificación son obligatorios para consultar DIAN.");
         }
+        long inicio = System.nanoTime();
         try {
             Map<String, Object> response = conexion.client().get().uri(uriBuilder -> uriBuilder.path(DIAN_THIRD_PARTIES_PATH)
                             .queryParam("identification_type", tipoIdentificacion.trim())
@@ -118,7 +119,10 @@ public class DataicoFacturacionElectronicaProvider implements ProveedorFacturaci
                     .headers(headers -> authenticationHeaders(headers, conexion.properties())).retrieve().body(Map.class);
             return toTerceroDian(response, tipoIdentificacion, identificacion);
         } catch (RestClientException exception) {
-            throw new DataicoApiException("No fue posible consultar el tercero en DIAN mediante Dataico.", exception);
+            throw new DataicoApiException("No fue posible consultar DIAN mediante Dataico. Revisa la conexión o intenta nuevamente; puedes completar los datos manualmente.", exception);
+        } finally {
+            log.info("Consulta de tercero Dataico: tipo={}, tiempoMs={}", tipoIdentificacion,
+                    java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - inicio));
         }
     }
 
@@ -130,7 +134,7 @@ public class DataicoFacturacionElectronicaProvider implements ProveedorFacturaci
         TerceroDian mejorCoincidencia = null;
         int mejorPuntaje = -1;
         DataicoApiException ultimoError = null;
-        Conexion conexion = conexion();
+        Conexion conexion = conexion(true);
         for (String tipoIdentificacion : DIAN_IDENTIFICATION_TYPES) {
             try {
                 TerceroDian tercero = consultarTerceroDian(tipoIdentificacion, identificacion, conexion);
@@ -143,6 +147,10 @@ public class DataicoFacturacionElectronicaProvider implements ProveedorFacturaci
                     return tercero;
                 }
             } catch (DataicoApiException exception) {
+                // Trying other document types cannot repair a network failure, expired token or outage.
+                if (!(exception.getCause() instanceof RestClientResponseException response)
+                        || !(response.getStatusCode().value() == 400 || response.getStatusCode().value() == 404
+                        || response.getStatusCode().value() == 422)) throw exception;
                 ultimoError = exception;
             }
         }
@@ -188,12 +196,29 @@ public class DataicoFacturacionElectronicaProvider implements ProveedorFacturaci
     }
 
     private Conexion conexion() {
+        return conexion(false);
+    }
+
+    private Conexion conexion(boolean consultaTercero) {
         DataicoProperties current = configuracion.get();
         if (!current.enabled()) throw new IllegalArgumentException("Dataico está deshabilitado. Habilítalo desde Configuración Dataico.");
         if (current.tokenParaProveedor() == null || current.tokenParaProveedor().isBlank()) {
             throw new IllegalArgumentException("Configura el token de Dataico desde Configuración Dataico antes de continuar.");
         }
-        return new Conexion(current, clientFactory.apply(current));
+        DataicoProperties transport = current;
+        if (consultaTercero) {
+            transport = new DataicoProperties(current.enabled(), current.baseUrl(), current.accountId(),
+                    current.authToken(), current.configuredAuthToken(), current.prefix(), current.resolutionNumber(),
+                    current.initialNumber(), current.flexible(), current.environment(),
+                    limite(current.connectTimeout(), java.time.Duration.ofSeconds(2)),
+                    limite(current.readTimeout(), java.time.Duration.ofSeconds(5)));
+        }
+        return new Conexion(current, clientFactory.apply(transport));
+    }
+
+    private java.time.Duration limite(java.time.Duration configured, java.time.Duration maximum) {
+        return configured == null || configured.isZero() || configured.isNegative()
+                || configured.compareTo(maximum) > 0 ? maximum : configured;
     }
 
     private record Conexion(DataicoProperties properties, RestClient client) { }
@@ -229,14 +254,14 @@ public class DataicoFacturacionElectronicaProvider implements ProveedorFacturaci
     private TerceroDian toTerceroDian(Map<String, Object> body, String fallbackType, String fallbackIdentification) {
         Map<String, Object> source = source(body);
         Map<String, Object> address = source.get("address") instanceof Map<?, ?> value ? (Map<String, Object>) value : Map.of();
-        String documentType = normalizarTipoIdentificacion(
-                texto(source, "document_type", "identification_type", "type_document", fallbackType)
-        );
+        String sourceType = texto(source, "document_type", "identification_type", "type_document");
+        String documentType = normalizarTipoIdentificacion(sourceType == null ? fallbackType : sourceType);
+        String sourceIdentification = texto(source, "party_identification", "identification", "document_number");
         String partyType = texto(source, "party_type", "type_person", "person_type", "person_nature");
         return new TerceroDian(
                 esPersonaNatural(partyType, documentType) ? "NATURAL" : "JURIDICA",
                 documentType,
-                texto(source, "party_identification", "identification", "document_number", fallbackIdentification),
+                sourceIdentification == null ? fallbackIdentification : sourceIdentification,
                 texto(source, "check_digit", "verification_digit", "dv"),
                 texto(source, "company_name", "business_name", "name"),
                 texto(source, "first_name", "given_name", "primer_nombre"),

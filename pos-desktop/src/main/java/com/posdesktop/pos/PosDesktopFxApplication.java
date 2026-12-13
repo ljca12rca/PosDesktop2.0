@@ -1100,6 +1100,8 @@ public class PosDesktopFxApplication extends Application {
 
         Label selectedNumberValue = createMetaValueLabel("-");
         Label selectedClientValue = createMetaValueLabel("-");
+        Label selectedPhoneValue = createContactValueLabel("-");
+        Label selectedEmailValue = createContactValueLabel("-");
         Label selectedItemsValue = createMetaValueLabel("-");
         Label selectedStatusValue = createMetaValueLabel("-");
         Label minimumValue = createMetaValueLabel("-");
@@ -1130,6 +1132,8 @@ public class PosDesktopFxApplication extends Application {
                         null,
                         selectedNumberValue,
                         selectedClientValue,
+                        selectedPhoneValue,
+                        selectedEmailValue,
                         selectedItemsValue,
                         selectedStatusValue,
                         minimumValue,
@@ -1142,6 +1146,8 @@ public class PosDesktopFxApplication extends Application {
             selectedLayawayId.set(selected.id());
             selectedNumberValue.setText(selected.numeroSeparado());
             selectedClientValue.setText(selected.cliente());
+            selectedPhoneValue.setText("Consultando...");
+            selectedEmailValue.setText("Consultando...");
             selectedItemsValue.setText(selected.descripcionArticulos());
             selectedStatusValue.setText(formatLayawayStatus(selected.estado()));
             minimumValue.setText("Consultando...");
@@ -1154,6 +1160,8 @@ public class PosDesktopFxApplication extends Application {
                     selectedLayawayDetail,
                     selectedNumberValue,
                     selectedClientValue,
+                    selectedPhoneValue,
+                    selectedEmailValue,
                     selectedItemsValue,
                     selectedStatusValue,
                     minimumValue,
@@ -1176,6 +1184,8 @@ public class PosDesktopFxApplication extends Application {
                 paymentsTodayValue,
                 selectedNumberValue,
                 selectedClientValue,
+                selectedPhoneValue,
+                selectedEmailValue,
                 selectedItemsValue,
                 selectedStatusValue,
                 minimumValue,
@@ -1184,6 +1194,32 @@ public class PosDesktopFxApplication extends Application {
         );
         articleFilterField.textProperty().addListener((obs, oldValue, newValue) -> refreshLayaways.run());
         statusFilter.valueProperty().addListener((obs, oldValue, newValue) -> refreshLayaways.run());
+        Button editLayaway = createActionButton("Editar separado", "ghost-button");
+        editLayaway.setId("edit-layaway-button");
+        editLayaway.setMaxWidth(Double.MAX_VALUE);
+        BooleanProperty editLoading = new SimpleBooleanProperty(false);
+        editLayaway.disableProperty().bind(Bindings.isNull(table.getSelectionModel().selectedItemProperty()).or(editLoading));
+        setNodeAllowed(editLayaway, hasPermission(PERM_SEPARADOS_EDIT));
+        editLayaway.setOnAction(event -> {
+            var selected = table.getSelectionModel().getSelectedItem();
+            if (selected == null || !hasPermission(PERM_SEPARADOS_EDIT)) return;
+            editLoading.set(true);
+            runAsync(() -> posApiClient.consultarSeparado(selected.id()), detail -> {
+                editLoading.set(false);
+                showEditLayawayWindow(contentHost.getScene() == null ? null : contentHost.getScene().getWindow(), detail,
+                        updated -> {
+                            selectedLayawayId.set(updated.id());
+                            selectedLayawayDetail.set(updated);
+                            updateLayawayProfile(updated, selectedNumberValue, selectedClientValue, selectedPhoneValue,
+                                    selectedEmailValue, selectedItemsValue, selectedStatusValue, minimumValue,
+                                    paymentProgressBar, paymentProgressCaption);
+                            refreshLayaways.run();
+                        });
+            }, error -> {
+                editLoading.set(false);
+                showError("Editar separado", error.getMessage());
+            });
+        });
         table.setOnMouseClicked(event -> {
             if (event.getClickCount() < 2) {
                 return;
@@ -1208,6 +1244,8 @@ public class PosDesktopFxApplication extends Application {
                         table,
                         selectedNumberValue,
                         selectedClientValue,
+                        selectedPhoneValue,
+                        selectedEmailValue,
                         selectedItemsValue,
                         selectedStatusValue,
                         minimumValue,
@@ -1216,6 +1254,7 @@ public class PosDesktopFxApplication extends Application {
                 ),
                 createLayawayActionsCard(
                         hasPermission(PERM_SEPARADOS_EDIT),
+                        editLayaway,
                         () -> showNewLayawayWindow(
                                 contentHost.getScene() == null ? null : contentHost.getScene().getWindow(),
                                 refreshLayaways,
@@ -1933,8 +1972,8 @@ public class PosDesktopFxApplication extends Application {
 
         Label selectedProviderValue = createMetaValueLabel("Selecciona un proveedor");
         Label providerNitValue = createMetaValueLabel("-");
-        Label providerPhoneValue = createMetaValueLabel("-");
-        Label providerEmailValue = createMetaValueLabel("-");
+        Label providerPhoneValue = createContactValueLabel("-");
+        Label providerEmailValue = createContactValueLabel("-");
         Label providerAddressValue = createMetaValueLabel("-");
         Label providerDebtValue = createMetaValueLabel("$ 0");
         Label providerInvoicesValue = createMetaValueLabel("0 facturas");
@@ -3896,6 +3935,8 @@ public class PosDesktopFxApplication extends Application {
             TableView<PosApiClient.SeparadoListadoResponse> table,
             Label selectedNumberValue,
             Label selectedClientValue,
+            Label selectedPhoneValue,
+            Label selectedEmailValue,
             Label selectedItemsValue,
             Label selectedStatusValue,
             Label minimumValue,
@@ -3914,6 +3955,8 @@ public class PosDesktopFxApplication extends Application {
         VBox profile = new VBox(8,
                 createKeyValue("Seleccion actual", selectedNumberValue),
                 createKeyValue("Cliente", selectedClientValue),
+                createKeyValue("Teléfono", selectedPhoneValue),
+                createKeyValue("Correo", selectedEmailValue),
                 createKeyValue("Articulos", selectedItemsValue),
                 createKeyValue("Estado", selectedStatusValue),
                 createKeyValue("Regla inicial", minimumValue),
@@ -3926,6 +3969,7 @@ public class PosDesktopFxApplication extends Application {
 
     private Node createLayawayActionsCard(
             boolean editAllowed,
+            Button editLayaway,
             Runnable onNewLayaway,
             Runnable onPayment,
             Runnable onRefresh,
@@ -3965,7 +4009,7 @@ public class PosDesktopFxApplication extends Application {
                 createKeyValue("Abonos hoy", paymentsTodayValue)
         );
 
-        card.getChildren().addAll(newLayaway, payment, refresh, payments, new Separator(), stats);
+        card.getChildren().addAll(newLayaway, editLayaway, payment, refresh, payments, new Separator(), stats);
         return card;
     }
 
@@ -3997,6 +4041,7 @@ public class PosDesktopFxApplication extends Application {
                 tableColumn("Proveedor", PosApiClient.ProveedorResponse::nombre),
                 tableColumn("NIT", proveedor -> safeText(proveedor.nit(), "-")),
                 tableColumn("Telefono", proveedor -> safeText(proveedor.telefono(), "-")),
+                tableColumn("Correo", proveedor -> safeText(proveedor.correo(), "Sin registrar")),
                 tableColumn("Facturas", proveedor -> String.valueOf(proveedor.cantidadFacturas())),
                 tableColumn("Saldo", proveedor -> formatCurrency(proveedor.saldoPendienteTotal()))
         );
@@ -4183,8 +4228,8 @@ public class PosDesktopFxApplication extends Application {
         Label supportSummaryValue = createMetaValueLabel("0 soportes");
         Label providerNameValue = createMetaValueLabel(provider.nombre());
         Label providerNitValue = createMetaValueLabel(safeText(provider.nit(), "-"));
-        Label providerPhoneValue = createMetaValueLabel(safeText(provider.telefono(), "-"));
-        Label providerEmailValue = createMetaValueLabel(safeText(provider.correo(), "-"));
+        Label providerPhoneValue = createContactValueLabel(safeText(provider.telefono(), "-"));
+        Label providerEmailValue = createContactValueLabel(safeText(provider.correo(), "-"));
         ProgressBar invoiceProgressBar = new ProgressBar(0);
         invoiceProgressBar.setMaxWidth(Double.MAX_VALUE);
         invoiceProgressBar.getStyleClass().add("accent-progress");
@@ -5765,6 +5810,8 @@ public class PosDesktopFxApplication extends Application {
             Label paymentsTodayValue,
             Label selectedNumberValue,
             Label selectedClientValue,
+            Label selectedPhoneValue,
+            Label selectedEmailValue,
             Label selectedItemsValue,
             Label selectedStatusValue,
             Label minimumValue,
@@ -5777,6 +5824,8 @@ public class PosDesktopFxApplication extends Application {
                         articleFilterField.getText()
                 ),
                 separados -> {
+                    String selectedId = selectedLayawayId.get();
+                    Object previousDetailRequest = selectedNumberValue.getProperties().get("layaway-detail-request");
                     source.setAll(separados);
                     applyLayawayFilters(filteredLayaways, searchField.getText());
                     updateLayawayStats(separados, activeValue, paidValue, totalBalanceValue);
@@ -5789,6 +5838,8 @@ public class PosDesktopFxApplication extends Application {
                                 null,
                                 selectedNumberValue,
                                 selectedClientValue,
+                                selectedPhoneValue,
+                                selectedEmailValue,
                                 selectedItemsValue,
                                 selectedStatusValue,
                                 minimumValue,
@@ -5798,8 +5849,13 @@ public class PosDesktopFxApplication extends Application {
                         return;
                     }
 
-                    String selectedId = selectedLayawayId.get();
                     if (selectedId != null && selectLayawayRow(table, selectedId)) {
+                        Object currentRequest = selectedNumberValue.getProperties().get("layaway-detail-request");
+                        if (currentRequest == null || currentRequest == previousDetailRequest) {
+                            loadLayawayDetail(selectedId, selectedLayawayId, selectedLayawayDetail, selectedNumberValue,
+                                    selectedClientValue, selectedPhoneValue, selectedEmailValue, selectedItemsValue,
+                                    selectedStatusValue, minimumValue, paymentProgressBar, paymentProgressCaption);
+                        }
                         return;
                     }
                     table.getSelectionModel().selectFirst();
@@ -5814,6 +5870,8 @@ public class PosDesktopFxApplication extends Application {
             AtomicReference<PosApiClient.SeparadoDetalleResponse> selectedLayawayDetail,
             Label selectedNumberValue,
             Label selectedClientValue,
+            Label selectedPhoneValue,
+            Label selectedEmailValue,
             Label selectedItemsValue,
             Label selectedStatusValue,
             Label minimumValue,
@@ -5826,6 +5884,8 @@ public class PosDesktopFxApplication extends Application {
                     null,
                     selectedNumberValue,
                     selectedClientValue,
+                    selectedPhoneValue,
+                    selectedEmailValue,
                     selectedItemsValue,
                     selectedStatusValue,
                     minimumValue,
@@ -5835,10 +5895,13 @@ public class PosDesktopFxApplication extends Application {
             return;
         }
 
+        Object request = new Object();
+        selectedNumberValue.getProperties().put("layaway-detail-request", request);
         runAsync(
                 () -> posApiClient.consultarSeparado(layawayId),
                 detail -> {
-                    if (!layawayId.equals(selectedLayawayId.get())) {
+                    if (!layawayId.equals(selectedLayawayId.get())
+                            || selectedNumberValue.getProperties().get("layaway-detail-request") != request) {
                         return;
                     }
                     selectedLayawayDetail.set(detail);
@@ -5846,6 +5909,8 @@ public class PosDesktopFxApplication extends Application {
                             detail,
                             selectedNumberValue,
                             selectedClientValue,
+                            selectedPhoneValue,
+                            selectedEmailValue,
                             selectedItemsValue,
                             selectedStatusValue,
                             minimumValue,
@@ -5854,9 +5919,12 @@ public class PosDesktopFxApplication extends Application {
                     );
                 },
                 exception -> {
-                    if (layawayId.equals(selectedLayawayId.get())) {
-                        selectedLayawayDetail.set(null);
-                    }
+                    if (!layawayId.equals(selectedLayawayId.get())
+                            || selectedNumberValue.getProperties().get("layaway-detail-request") != request) return;
+                    selectedNumberValue.getProperties().remove("layaway-detail-request");
+                    selectedLayawayDetail.set(null);
+                    selectedPhoneValue.setText("No disponible");
+                    selectedEmailValue.setText("No disponible");
                     showError("Separados", exception.getMessage());
                 }
         );
@@ -5932,15 +6000,20 @@ public class PosDesktopFxApplication extends Application {
             PosApiClient.SeparadoDetalleResponse detail,
             Label selectedNumberValue,
             Label selectedClientValue,
+            Label selectedPhoneValue,
+            Label selectedEmailValue,
             Label selectedItemsValue,
             Label selectedStatusValue,
             Label minimumValue,
             ProgressBar paymentProgressBar,
             Label paymentProgressCaption
     ) {
+        selectedNumberValue.getProperties().remove("layaway-detail-request");
         if (detail == null) {
             selectedNumberValue.setText("-");
             selectedClientValue.setText("-");
+            selectedPhoneValue.setText("-");
+            selectedEmailValue.setText("-");
             selectedItemsValue.setText("-");
             selectedStatusValue.setText("-");
             minimumValue.setText("-");
@@ -5951,6 +6024,8 @@ public class PosDesktopFxApplication extends Application {
 
         selectedNumberValue.setText(detail.numeroSeparado());
         selectedClientValue.setText(detail.cliente());
+        selectedPhoneValue.setText(safeText(detail.telefonoCliente(), "Sin registrar"));
+        selectedEmailValue.setText(safeText(detail.correoCliente(), "Sin registrar"));
         selectedItemsValue.setText(detail.descripcionArticulos());
         selectedStatusValue.setText(formatLayawayStatus(detail.estado()));
         minimumValue.setText(formatCurrency(detail.montoMinimoInicial()));
@@ -7092,6 +7167,96 @@ public class PosDesktopFxApplication extends Application {
         return normalizedBase + "." + extension;
     }
 
+    private void showEditLayawayWindow(Window owner, PosApiClient.SeparadoDetalleResponse detail,
+            Consumer<PosApiClient.SeparadoDetalleResponse> onSaved) {
+        if (!hasPermission(PERM_SEPARADOS_EDIT)) {
+            showError("Separados", "Tu usuario no tiene permiso para editar separados.");
+            return;
+        }
+        Stage stage = createDialogStage("Editar separado");
+        if (owner != null) stage.initOwner(owner);
+        stage.initModality(owner == null ? Modality.APPLICATION_MODAL : Modality.WINDOW_MODAL);
+        VBox root = createDialogRoot("Editar separado " + detail.numeroSeparado(),
+                "Actualiza los datos del cliente y del apartado. Los abonos registrados se conservan.");
+        TextField client = createField(safeText(detail.cliente(), ""));
+        client.setId("layaway-edit-customer");
+        TextField phone = createField(safeText(detail.telefonoCliente(), ""));
+        phone.setId("layaway-edit-phone");
+        TextField email = createField(safeText(detail.correoCliente(), ""));
+        email.setId("layaway-edit-email");
+        email.setPromptText("Correo del cliente (opcional)");
+        TextArea articles = createArea(safeText(detail.descripcionArticulos(), ""), 3);
+        articles.setId("layaway-edit-items");
+        TextArea notes = createArea(safeText(detail.observacion(), ""), 2);
+        TextField total = createField(formatCurrency(detail.valorTotal()));
+        total.setId("layaway-edit-total");
+        configureCurrencyFormatOnInput(total);
+        boolean canChangeTotal = "ACTIVO".equals(detail.estado());
+        total.setEditable(canChangeTotal);
+        if (!canChangeTotal) total.setTooltip(new Tooltip("El total solo puede modificarse en separados activos."));
+        Label status = new Label();
+        status.setWrapText(true);
+        status.getStyleClass().add("card-subtitle");
+        Button save = createActionButton("Guardar cambios", "primary-button");
+        save.setId("layaway-edit-save");
+        Button cancel = createActionButton("Cancelar", "ghost-button");
+        cancel.setOnAction(event -> stage.close());
+        BooleanProperty saving = new SimpleBooleanProperty(false);
+        save.disableProperty().bind(saving);
+        cancel.disableProperty().bind(saving);
+        for (Node control : List.of(client, phone, email, articles, notes, total)) control.disableProperty().bind(saving);
+        stage.setOnCloseRequest(event -> { if (saving.get()) event.consume(); });
+        save.setOnAction(event -> {
+            try {
+                String name = optionalText(client.getText());
+                String description = optionalText(articles.getText());
+                if (name == null || description == null) throw new IllegalArgumentException("Ingresa el cliente y la descripción de los artículos.");
+                BigDecimal amount = parseRequiredPositive(total.getText(), "El total debe ser mayor a cero.");
+                if (amount.compareTo(detail.totalAbonado()) < 0) throw new IllegalArgumentException("El total no puede ser menor a lo ya abonado.");
+                var request = new PosApiClient.ActualizarSeparadoRequest(name, optionalText(phone.getText()),
+                        optionalText(email.getText()), description, amount, optionalText(notes.getText()), detail.valorTotal());
+                saving.set(true);
+                status.setText("Guardando cambios...");
+                runAsync(() -> posApiClient.actualizarSeparado(detail.id(), request), updated -> {
+                    saving.set(false);
+                    stage.close();
+                    onSaved.accept(updated);
+                }, error -> {
+                    saving.set(false);
+                    status.setText(error.getMessage());
+                });
+            } catch (IllegalArgumentException error) {
+                status.setText(error.getMessage());
+            }
+        });
+        client.setOnAction(event -> phone.requestFocus());
+        phone.setOnAction(event -> email.requestFocus());
+        email.setOnAction(event -> articles.requestFocus());
+        root.getChildren().addAll(
+                createResponsiveRow(createFieldGroup("Cliente", client, 280), createFieldGroup("Teléfono", phone, 220),
+                        createFieldGroup("Correo", email, 280)),
+                createFieldGroup("Artículos", articles, 520),
+                createResponsiveRow(createFieldGroup("Valor total", total, 220),
+                        createKeyValue("Ya abonado", formatCurrency(detail.totalAbonado()))),
+                createFieldGroup("Observación", notes, 520), status, new HBox(12, save, cancel));
+        Scene scene = new Scene((javafx.scene.Parent) wrapContent(root));
+        scene.getStylesheets().add(getClass().getResource("/com/posdesktop/pos/mockfx/mock-theme.css").toExternalForm());
+        scene.addEventFilter(KeyEvent.KEY_PRESSED, event -> {
+            if (event.getCode() == KeyCode.ESCAPE && saving.get()) {
+                event.consume();
+                return;
+            }
+            if (event.isControlDown() && (event.getCode() == KeyCode.S || event.getCode() == KeyCode.ENTER)) {
+                if (!save.isDisabled()) save.fire();
+                event.consume();
+            }
+        });
+        stage.setScene(scene);
+        applyResponsiveStageSize(stage, 0.76, 0.86, 820, 620);
+        stage.show();
+        Platform.runLater(client::requestFocus);
+    }
+
     private void showNewLayawayWindow(Window owner, Runnable refreshAction, Consumer<String> onCreated) {
         Stage stage = createDialogStage("Nuevo separado");
         if (owner != null) {
@@ -7104,6 +7269,8 @@ public class PosDesktopFxApplication extends Application {
         clienteField.setPromptText("Nombre del cliente");
         TextField telefonoField = createField("");
         telefonoField.setPromptText("Telefono");
+        TextField correoField = createField("");
+        correoField.setPromptText("Correo del cliente (opcional)");
         TextArea articulosArea = createArea("", 3);
         articulosArea.setPromptText("Describe uno o varios articulos del separado");
         TextField totalField = createField("0");
@@ -7134,6 +7301,7 @@ public class PosDesktopFxApplication extends Application {
         FlowPane fields = createResponsiveRow(
                 createFieldGroup("Cliente", clienteField, 280),
                 createFieldGroup("Telefono", telefonoField, 220),
+                createFieldGroup("Correo", correoField, 280),
                 createFieldGroup("Articulos", articulosArea, 380),
                 createFieldGroup("Valor total", totalField, 220),
                 createFieldGroup("Abono inicial", abonoInicialField, 220),
@@ -7169,7 +7337,8 @@ public class PosDesktopFxApplication extends Application {
                         total,
                         initialPayment,
                         observacionArea.getText(),
-                        paymentMethodCode(paymentMethod)
+                        paymentMethodCode(paymentMethod),
+                        optionalText(correoField.getText())
                 );
                 save.setDisable(true);
                 runAsync(
@@ -7196,11 +7365,11 @@ public class PosDesktopFxApplication extends Application {
                 showError("Nuevo separado", exception.getMessage());
             }
         });
-        configureNewLayawayFocusFlow(clienteField, telefonoField, totalField, abonoInicialField, paymentMethod, save);
+        configureNewLayawayFocusFlow(clienteField, telefonoField, correoField, totalField, abonoInicialField, paymentMethod, save);
 
         root.getChildren().addAll(fields, createFieldGroup("Observacion", observacionArea, 520), progress, save);
 
-        Scene scene = new Scene(root, 860, 620);
+        Scene scene = new Scene((javafx.scene.Parent) wrapContent(root), 860, 620);
         scene.getStylesheets().add(getClass().getResource("/com/posdesktop/pos/mockfx/mock-theme.css").toExternalForm());
         stage.setScene(scene);
         stage.show();
@@ -7209,13 +7378,15 @@ public class PosDesktopFxApplication extends Application {
     private void configureNewLayawayFocusFlow(
             TextField clienteField,
             TextField telefonoField,
+            TextField correoField,
             TextField totalField,
             TextField abonoInicialField,
             ComboBox<String> paymentMethod,
             Button saveButton
     ) {
         clienteField.setOnAction(event -> telefonoField.requestFocus());
-        telefonoField.setOnAction(event -> totalField.requestFocus());
+        telefonoField.setOnAction(event -> correoField.requestFocus());
+        correoField.setOnAction(event -> totalField.requestFocus());
         totalField.setOnAction(event -> abonoInicialField.requestFocus());
         abonoInicialField.setOnAction(event -> paymentMethod.requestFocus());
         paymentMethod.setOnAction(event -> saveButton.requestFocus());
@@ -7268,6 +7439,10 @@ public class PosDesktopFxApplication extends Application {
         separatedField.setDisable(true);
         TextField clientField = createField(initialDetail.cliente());
         clientField.setDisable(true);
+        TextField phoneField = createField(safeText(initialDetail.telefonoCliente(), "Sin registrar"));
+        phoneField.setEditable(false);
+        TextField emailField = createField(safeText(initialDetail.correoCliente(), "Sin registrar"));
+        emailField.setEditable(false);
         TextArea itemsArea = createArea(initialDetail.descripcionArticulos(), 3);
         itemsArea.setDisable(true);
         TextField totalField = createField(formatCurrency(initialDetail.valorTotal()));
@@ -7305,6 +7480,8 @@ public class PosDesktopFxApplication extends Application {
             currentDetail.set(detail);
             separatedField.setText(detail.numeroSeparado());
             clientField.setText(detail.cliente());
+            phoneField.setText(safeText(detail.telefonoCliente(), "Sin registrar"));
+            emailField.setText(safeText(detail.correoCliente(), "Sin registrar"));
             itemsArea.setText(detail.descripcionArticulos());
             totalField.setText(formatCurrency(detail.valorTotal()));
             currentBalanceField.setText(formatCurrency(detail.saldoPendiente()));
@@ -7326,6 +7503,8 @@ public class PosDesktopFxApplication extends Application {
         FlowPane fields = createResponsiveRow(
                 createFieldGroup("Separado", separatedField, 220),
                 createFieldGroup("Cliente", clientField, 280),
+                createFieldGroup("Teléfono", phoneField, 220),
+                createFieldGroup("Correo", emailField, 280),
                 createFieldGroup("Articulos", itemsArea, 380),
                 createFieldGroup("Valor total", totalField, 220),
                 createFieldGroup("Saldo actual", currentBalanceField, 220),
@@ -7388,7 +7567,7 @@ public class PosDesktopFxApplication extends Application {
 
         root.getChildren().addAll(fields, createFieldGroup("Observacion", observationArea, 520), progress, save);
 
-        Scene scene = new Scene(root);
+        Scene scene = new Scene((javafx.scene.Parent) wrapContent(root));
         scene.getStylesheets().add(getClass().getResource("/com/posdesktop/pos/mockfx/mock-theme.css").toExternalForm());
         stage.setScene(scene);
         applyResponsiveStageSize(stage, 0.82, 0.82, 900, 650);
@@ -7433,6 +7612,8 @@ public class PosDesktopFxApplication extends Application {
         root.getChildren().addAll(
                 createKeyValue("Separado", separatedValue),
                 createKeyValue("Cliente", clientValue),
+                createKeyValue("Teléfono", safeText(initialDetail.telefonoCliente(), "Sin registrar")),
+                createKeyValue("Correo", safeText(initialDetail.correoCliente(), "Sin registrar")),
                 createKeyValue("Valor total", totalValue),
                 createKeyValue("Saldo actual", pendingValue),
                 createKeyValue("Estado", statusValue),
@@ -7695,6 +7876,16 @@ public class PosDesktopFxApplication extends Application {
         return box;
     }
 
+    private Label createContactValueLabel(String value) {
+        Label label = createMetaValueLabel(value);
+        label.setWrapText(true);
+        label.setMinWidth(0);
+        Tooltip tooltip = new Tooltip();
+        tooltip.textProperty().bind(label.textProperty());
+        label.setTooltip(tooltip);
+        return label;
+    }
+
     private Label createMetaValueLabel(String value) {
         Label label = new Label(value);
         label.getStyleClass().add("meta-value");
@@ -7875,11 +8066,21 @@ public class PosDesktopFxApplication extends Application {
             }
             delay.setOnFinished(event -> runAsync(
                     () -> posApiClient.buscarClientesElectronicos(term),
-                    customers -> showCustomerSuggestions(customerField, customerActionButton, nextField,
-                            suggestions, selectedSuggestion, delay, term, customers),
+                    customers -> {
+                        if (!term.equalsIgnoreCase(optionalText(customerField.getText()))) return;
+                        if (statusLabel.getProperties().remove("customer-search-error") != null) {
+                            setElectronicSalesStatus(statusLabel, "", null);
+                            statusLabel.setTooltip(null);
+                        }
+                        showCustomerSuggestions(customerField, customerActionButton, nextField,
+                                suggestions, selectedSuggestion, delay, term, customers);
+                    },
                     exception -> {
                         if (term.equalsIgnoreCase(optionalText(customerField.getText()))) {
                             suggestions.hide();
+                            setElectronicSalesStatus(statusLabel,
+                                    "No se pudieron buscar clientes. " + exception.getMessage(), "status-error");
+                            statusLabel.getProperties().put("customer-search-error", true);
                         }
                     }
             ));
@@ -7920,13 +8121,24 @@ public class PosDesktopFxApplication extends Application {
                         customerField.setText(customer.nombreFactura() + " · " + customer.identificacion());
                         customerField.setUserData(customer);
                         updateElectronicClientAction(customerActionButton, customer);
+                        statusLabel.getProperties().remove("customer-search-error");
+                        if (optionalText(customer.direccion()) == null
+                                || optionalText(customer.departamentoCodigoDane()) == null
+                                || optionalText(customer.ciudadCodigoDane()) == null) {
+                            setElectronicSalesStatus(statusLabel,
+                                    "Consumidor final seleccionado. Completa su dirección y municipio con Editar cliente antes de emitir.",
+                                    "status-warning");
+                        } else {
+                            setElectronicSalesStatus(statusLabel, "Consumidor final seleccionado.", "status-success");
+                        }
                         delay.stop();
                         suggestions.hide();
                         nextField.requestFocus();
                     },
                     exception -> {
                         customerField.setDisable(false);
-                        setElectronicSalesStatus(statusLabel, "No se pudo cargar Consumidor final.", "status-error");
+                        setElectronicSalesStatus(statusLabel,
+                                "No se pudo cargar Consumidor final. " + exception.getMessage(), "status-error");
                         statusLabel.setTooltip(new Tooltip(exception.getMessage()));
                         customerField.requestFocus();
                     }
@@ -8060,20 +8272,31 @@ public class PosDesktopFxApplication extends Application {
             cityField.setDisable(selected == null);
         });
 
-        Label dianStatus = new Label("Consulta DIAN disponible para verificar los datos del tercero.");
+        Label dianStatus = new Label("Selecciona la naturaleza y el tipo de documento antes de consultar DIAN.");
         dianStatus.getStyleClass().add("card-subtitle");
         Button consultDianButton = createActionButton("Consultar DIAN", "ghost-button");
         consultDianButton.setOnAction(event -> {
             String identification = optionalText(identificationField.getText());
+            String identificationType = documentType.getValue();
             if (identification == null) {
                 dianStatus.setText("Ingresa el número de identificación antes de consultar DIAN.");
                 return;
             }
+            if (optionalText(identificationType) == null) {
+                dianStatus.setText("Selecciona el tipo de documento antes de consultar DIAN.");
+                return;
+            }
             consultDianButton.setDisable(true);
-            dianStatus.setText("Consultando tercero en DIAN...");
+            dianStatus.setText("Consultando " + identificationType + " en DIAN mediante Dataico...");
             runAsync(
-                    () -> posApiClient.consultarClienteEnDian(identification),
+                    () -> posApiClient.consultarClienteEnDian(identificationType, identification),
                     thirdParty -> {
+                        if (!identification.equals(optionalText(identificationField.getText()))
+                                || !identificationType.equals(documentType.getValue())) {
+                            consultDianButton.setDisable(false);
+                            dianStatus.setText("El documento cambió durante la consulta. Consulta nuevamente para cargar sus datos.");
+                            return;
+                        }
                         String previousNature = partyType.getValue();
                         partyType.getSelectionModel().select(thirdParty.tipoPersona());
                         documentType.getSelectionModel().select(thirdParty.tipoIdentificacion());

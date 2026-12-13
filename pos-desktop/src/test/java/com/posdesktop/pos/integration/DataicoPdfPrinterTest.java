@@ -23,6 +23,34 @@ import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.junit.jupiter.api.Test;
 
 class DataicoPdfPrinterTest {
+    @Test
+    void usaLaPredeterminadaSinEnumerarImpresorasYDescargaElPdfUnaSolaVez() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var peticiones = new java.util.concurrent.atomic.AtomicInteger();
+        byte[] original = "%PDF-1.7\noriginal".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        server.createContext("/original.pdf", exchange -> {
+            peticiones.incrementAndGet();
+            try (exchange) {
+                exchange.sendResponseHeaders(200, original.length);
+                exchange.getResponseBody().write(original);
+            }
+        });
+        server.start();
+        try {
+            PrintService preferred = printer("Termica", true);
+            var enviados = new java.util.concurrent.atomic.AtomicInteger();
+            var printer = new DataicoPdfPrinter(() -> { throw new AssertionError("No debe enumerar impresoras si la predeterminada está disponible"); },
+                    () -> preferred, (pdf, selected, name, allowed) -> {
+                        assertSame(preferred, selected);
+                        assertArrayEquals(original, Files.readAllBytes(pdf));
+                        enviados.incrementAndGet();
+                    });
+            printer.imprimir("http://127.0.0.1:" + server.getAddress().getPort() + "/original.pdf", "FEE1");
+            assertEquals(1, peticiones.get());
+            assertEquals(1, enviados.get());
+        } finally { server.stop(0); }
+    }
+
     private PrintService printer(String name, boolean accepting) {
         return (PrintService) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{PrintService.class},
                 (proxy, method, args) -> switch (method.getName()) {

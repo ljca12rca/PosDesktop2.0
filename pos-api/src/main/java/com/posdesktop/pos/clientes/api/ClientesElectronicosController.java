@@ -52,6 +52,13 @@ public class ClientesElectronicosController {
         );
     }
 
+    @PostMapping("/consumidor-final")
+    @RequiresPermissions(PermisosSistema.VENTAS_VIEW)
+    public ApiResponse<ClienteElectronicoResponse> seleccionarConsumidorFinal(HttpServletRequest request) {
+        return ApiResponse.success("Consumidor final seleccionado.", request.getRequestURI(),
+                clientesService.seleccionarConsumidorFinal());
+    }
+
     @PostMapping
     @RequiresPermissions(PermisosSistema.VENTAS_EDIT)
     public ApiResponse<ClienteElectronicoResponse> registrar(

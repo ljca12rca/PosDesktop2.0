@@ -556,6 +556,7 @@ CREATE INDEX idx_articulos_nombre_normalizado
 
 
 -- La conexion electronica comienza deshabilitada, sin credenciales ni consecutivos heredados.
+ALTER TABLE separados ADD COLUMN IF NOT EXISTS correo_cliente VARCHAR(120);
 UPDATE dataico_configuracion SET habilitado = FALSE WHERE id = 1;
 INSERT INTO clientes_electronicos (
     tipo_identificacion, tipo_persona, identificacion, razon_social,

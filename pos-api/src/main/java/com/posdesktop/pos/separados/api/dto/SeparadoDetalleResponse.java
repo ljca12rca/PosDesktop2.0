@@ -18,6 +18,7 @@ public record SeparadoDetalleResponse(
         LocalDate fechaSeparacion,
         LocalDate fechaEntrega,
         String observacion,
-        List<AbonoSeparadoResponse> abonos
+        List<AbonoSeparadoResponse> abonos,
+        String correoCliente
 ) {
 }

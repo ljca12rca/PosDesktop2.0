@@ -3,7 +3,7 @@ spring:
     name: posdesktop-backend
   datasource:
     url: ${POS_PG_URL:jdbc:postgresql://localhost:15432/posdesktop}
-    username: ${POS_PG_USERNAME:pos}
+    username: ${POS_PG_USERNAME:postgres}
     password: ${POS_PG_PASSWORD:pos123}
   jpa:
     open-in-view: false
@@ -19,9 +19,9 @@ spring:
     host: ${POS_MONGO_HOST:localhost}
     port: ${POS_MONGO_PORT:27018}
     database: ${POS_MONGO_DATABASE:posdesktop_media}
-    username: ${POS_MONGO_USERNAME:pos_app}
+    username: ${POS_MONGO_USERNAME:pos}
     password: ${POS_MONGO_PASSWORD:pos123}
-    authentication-database: ${POS_MONGO_AUTH_DB:posdesktop_media}
+    authentication-database: ${POS_MONGO_AUTH_DB:admin}
 
 server:
   port: ${POS_API_PORT:8083}

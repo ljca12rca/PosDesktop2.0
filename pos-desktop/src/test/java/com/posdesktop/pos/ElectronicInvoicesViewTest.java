@@ -50,6 +50,211 @@ class ElectronicInvoicesViewTest {
     }
 
     @Test
+    void unaConsultaAnteriorNoReemplazaLosContactosRecienCargadosDelSeparado() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+        server.setExecutor(executor);
+        var first = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var requests = new java.util.concurrent.atomic.AtomicInteger();
+        server.createContext("/separados/id", exchange -> {
+            boolean old = requests.incrementAndGet() == 1;
+            if (old) {
+                first.countDown();
+                try { release.await(5, TimeUnit.SECONDS); }
+                catch (InterruptedException error) { Thread.currentThread().interrupt(); }
+            }
+            String body = "{\"success\":true,\"data\":{\"id\":\"id\",\"numeroSeparado\":\"SEP-1\",\"cliente\":\"Cliente\","
+                    + "\"telefonoCliente\":\"" + (old ? "anterior" : "3001234567") + "\",\"correoCliente\":\"cliente@example.test\","
+                    + "\"estado\":\"ACTIVO\",\"valorTotal\":100000,\"totalAbonado\":30000,\"saldoPendiente\":70000,\"montoMinimoInicial\":20000,\"abonos\":[]}}";
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            try (exchange) {
+                exchange.getResponseHeaders().set("Content-Type", "application/json; charset=UTF-8");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        server.start();
+        try {
+            var cached = new AtomicReference<PosApiClient.SeparadoDetalleResponse>();
+            Label[] labels = java.util.stream.IntStream.range(0, 7).mapToObj(i -> new Label()).toArray(Label[]::new);
+            var load = fx(() -> {
+                var app = new PosDesktopFxApplication();
+                Field client = PosDesktopFxApplication.class.getDeclaredField("posApiClient");
+                client.setAccessible(true);
+                client.set(app, new PosApiClient("http://127.0.0.1:" + server.getAddress().getPort()));
+                Method method = java.util.Arrays.stream(PosDesktopFxApplication.class.getDeclaredMethods())
+                        .filter(value -> value.getName().equals("loadLayawayDetail")).findFirst().orElseThrow();
+                method.setAccessible(true);
+                Runnable reload = () -> {
+                    try {
+                        method.invoke(app, "id", new AtomicReference<>("id"), cached, labels[0], labels[1], labels[2],
+                                labels[3], labels[4], labels[5], labels[6], new javafx.scene.control.ProgressBar(), new Label());
+                    } catch (ReflectiveOperationException error) { throw new RuntimeException(error); }
+                };
+                reload.run();
+                return reload;
+            });
+            assertTrue(first.await(5, TimeUnit.SECONDS));
+            fx(() -> { load.run(); return null; });
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (cached.get() == null && System.nanoTime() < deadline) Thread.sleep(20);
+            assertEquals("3001234567", cached.get().telefonoCliente());
+            release.countDown();
+            Thread.sleep(200);
+            assertEquals("3001234567", fx(() -> labels[2].getText()));
+        } finally {
+            release.countDown();
+            server.stop(0);
+            executor.close();
+        }
+    }
+
+    @Test
+    void editarSeparadoPrecargaContactosYGuardaSinPerderTelefonoNiCorreo() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var payload = new AtomicReference<String>();
+        var saved = new AtomicReference<PosApiClient.SeparadoDetalleResponse>();
+        var window = new AtomicReference<javafx.stage.Stage>();
+        server.createContext("/separados/sep-id", exchange -> {
+            payload.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] response = """
+                    {"success":true,"data":{"id":"sep-id","numeroSeparado":"SEP-1","cliente":"Cliente editado",
+                    "telefonoCliente":"3019999999","correoCliente":"nuevo@example.test","descripcionArticulos":"Artículo",
+                    "estado":"ACTIVO","valorTotal":120000,"totalAbonado":30000,"saldoPendiente":90000,"abonos":[]}}
+                    """.getBytes(StandardCharsets.UTF_8);
+            try (exchange) {
+                exchange.getResponseHeaders().set("Content-Type", "application/json; charset=UTF-8");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            }
+        });
+        server.start();
+        try {
+            fx(() -> {
+                var app = new PosDesktopFxApplication();
+                Field client = PosDesktopFxApplication.class.getDeclaredField("posApiClient");
+                client.setAccessible(true);
+                client.set(app, new PosApiClient("http://127.0.0.1:" + server.getAddress().getPort()));
+                Field session = PosDesktopFxApplication.class.getDeclaredField("authenticatedSession");
+                session.setAccessible(true);
+                session.set(app, new PosApiClient.AuthSessionResponse("token", null, "user", "editor", "Editor",
+                        java.util.List.of(), java.util.List.of("SEPARADOS_EDIT")));
+                var detail = new PosApiClient.SeparadoDetalleResponse("sep-id", "SEP-1", "Cliente", "3001234567", "Artículo",
+                        "ACTIVO", new java.math.BigDecimal("100000"), new java.math.BigDecimal("20000"),
+                        new java.math.BigDecimal("30000"), new java.math.BigDecimal("70000"), LocalDate.now(), null,
+                        "Observación", java.util.List.of(), "original@example.test");
+                Method show = PosDesktopFxApplication.class.getDeclaredMethod("showEditLayawayWindow", javafx.stage.Window.class,
+                        PosApiClient.SeparadoDetalleResponse.class, java.util.function.Consumer.class);
+                show.setAccessible(true);
+                show.invoke(app, null, detail, (java.util.function.Consumer<PosApiClient.SeparadoDetalleResponse>) saved::set);
+                var stage = javafx.stage.Window.getWindows().stream().filter(javafx.stage.Stage.class::isInstance)
+                        .map(javafx.stage.Stage.class::cast).filter(value -> value.getTitle().equals("Editar separado"))
+                        .findFirst().orElseThrow();
+                window.set(stage);
+                var root = stage.getScene().getRoot();
+                root.applyCss(); root.layout();
+                assertEquals("3001234567", ((TextField) root.lookup("#layaway-edit-phone")).getText());
+                assertEquals("original@example.test", ((TextField) root.lookup("#layaway-edit-email")).getText());
+                guardarImagen(root.snapshot(null, null), "layaway-edit-form");
+                ((TextField) root.lookup("#layaway-edit-customer")).setText("Cliente editado");
+                ((TextField) root.lookup("#layaway-edit-phone")).setText("3019999999");
+                ((TextField) root.lookup("#layaway-edit-email")).setText("nuevo@example.test");
+                ((TextField) root.lookup("#layaway-edit-total")).setText("120000");
+                ((Button) root.lookup("#layaway-edit-save")).fire();
+                return null;
+            });
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (saved.get() == null && System.nanoTime() < deadline) Thread.sleep(30);
+            assertNotNull(saved.get());
+            assertEquals("3019999999", saved.get().telefonoCliente());
+            assertEquals("nuevo@example.test", saved.get().correoCliente());
+            var json = new com.fasterxml.jackson.databind.ObjectMapper().readTree(payload.get());
+            assertEquals("nuevo@example.test", json.get("correoCliente").asText());
+            assertEquals(new java.math.BigDecimal("100000"), json.get("valorTotalOriginal").decimalValue());
+        } finally {
+            server.stop(0);
+            if (window.get() != null) fx(() -> { window.get().hide(); return null; });
+        }
+    }
+
+    @Test
+    void muestraContactosDelSeparadoYLimpiaLosDatosAlCambiarLaSeleccion() throws Exception {
+        fx(() -> {
+            var app = new PosDesktopFxApplication();
+            var detail = new PosApiClient.SeparadoDetalleResponse("id", "SEP-1", "Cliente", "3001234567",
+                    "Artículo", "ACTIVO", java.math.BigDecimal.TEN, java.math.BigDecimal.ZERO,
+                    java.math.BigDecimal.ZERO, java.math.BigDecimal.TEN, LocalDate.now(), null,
+                    null, java.util.List.of(), "cliente@example.test");
+            Label[] labels = java.util.stream.IntStream.range(0, 7).mapToObj(i -> new Label()).toArray(Label[]::new);
+            Method update = java.util.Arrays.stream(PosDesktopFxApplication.class.getDeclaredMethods())
+                    .filter(method -> method.getName().equals("updateLayawayProfile")).findFirst().orElseThrow();
+            update.setAccessible(true);
+            Object[] arguments = {detail, labels[0], labels[1], labels[2], labels[3], labels[4], labels[5], labels[6],
+                    new javafx.scene.control.ProgressBar(), new Label()};
+            update.invoke(app, arguments);
+            assertEquals("3001234567", labels[2].getText());
+            assertEquals("cliente@example.test", labels[3].getText());
+            arguments[0] = null;
+            update.invoke(app, arguments);
+            assertEquals("-", labels[2].getText());
+            assertEquals("-", labels[3].getText());
+            return null;
+        });
+    }
+
+    @Test
+    void muestraLaCausaAlFallarBusquedaDeClientesYConsumidorFinal() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/clientes-electronicos", exchange -> {
+            boolean consumidor = exchange.getRequestURI().getPath().endsWith("/consumidor-final");
+            String body = consumidor ? "{\"success\":true,\"data\":null}"
+                    : "{\"success\":false,\"message\":\"Sin permiso\",\"details\":[\"No tienes permiso de ventas\"]}";
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            try (exchange) {
+                exchange.getResponseHeaders().set("Content-Type", "application/json; charset=UTF-8");
+                exchange.sendResponseHeaders(consumidor ? 200 : 403, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        server.start();
+        try {
+            Object[] controls = fx(() -> {
+                var app = new PosDesktopFxApplication();
+                Field client = PosDesktopFxApplication.class.getDeclaredField("posApiClient");
+                client.setAccessible(true);
+                client.set(app, new PosApiClient("http://127.0.0.1:" + server.getAddress().getPort()));
+                Field mode = PosDesktopFxApplication.class.getDeclaredField("electronicInvoicingEnabled");
+                mode.setAccessible(true);
+                ((javafx.beans.property.BooleanProperty) mode.get(app)).set(true);
+                var customer = new TextField();
+                var status = new Label();
+                Method configure = PosDesktopFxApplication.class.getDeclaredMethod("configureElectronicCustomerAutocomplete",
+                        TextField.class, Button.class, TextField.class, Label.class);
+                configure.setAccessible(true);
+                configure.invoke(app, customer, new Button(), new TextField(), status);
+                customer.setText("EMPRESA");
+                return new Object[] { customer, status };
+            });
+            Label status = (Label) controls[1];
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (System.nanoTime() < deadline && !fx(() -> status.getText().contains("permiso"))) Thread.sleep(30);
+            assertTrue(fx(() -> status.getText().contains("No tienes permiso de ventas")));
+            fx(() -> {
+                var customer = (TextField) controls[0];
+                customer.clear();
+                customer.fireEvent(new javafx.event.ActionEvent());
+                return null;
+            });
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (System.nanoTime() < deadline && !fx(() -> status.getText().contains("Consumidor final válido"))) Thread.sleep(30);
+            assertTrue(fx(() -> status.getText().contains("API no devolvió un Consumidor final válido")));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void desmarcarCancelaLaImpresionPendienteYNoLaReactivaAlMarcarDeNuevo() throws Exception {
         fx(() -> {
             CheckBox check = new CheckBox();

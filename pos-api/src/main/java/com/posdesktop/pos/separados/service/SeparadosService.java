@@ -13,6 +13,7 @@ import com.posdesktop.pos.repositorio.relacional.UsuarioSistemaRepositorio;
 import com.posdesktop.pos.separados.api.dto.AbonoSeparadoResponse;
 import com.posdesktop.pos.separados.api.dto.RegistrarAbonoSeparadoRequest;
 import com.posdesktop.pos.separados.api.dto.RegistrarSeparadoRequest;
+import com.posdesktop.pos.separados.api.dto.ActualizarSeparadoRequest;
 import com.posdesktop.pos.separados.api.dto.SeparadoDetalleResponse;
 import com.posdesktop.pos.separados.api.dto.SeparadoListadoResponse;
 import com.posdesktop.pos.shared.exception.ResourceNotFoundException;
@@ -65,6 +66,7 @@ public class SeparadosService {
         separado.setFechaSeparacion(fechaSeparacion);
         separado.setNombreCliente(limpiarRequerido(request.cliente()));
         separado.setTelefonoCliente(limpiarOpcional(request.telefonoCliente()));
+        separado.setCorreoCliente(limpiarOpcional(request.correoCliente()));
         separado.setDescripcionArticulo(limpiarRequerido(request.descripcionArticulos()));
         separado.setValorTotal(valorTotal);
         separado.setObservacion(limpiarOpcional(request.observacion()));
@@ -124,12 +126,38 @@ public class SeparadosService {
     }
 
     @Transactional
+    public SeparadoDetalleResponse actualizarSeparado(UUID separadoId, ActualizarSeparadoRequest request) {
+        Separado separado = separadoRepositorio.findForUpdate(separadoId)
+                .orElseThrow(() -> new ResourceNotFoundException("No existe el separado seleccionado."));
+        if (request.valorTotalOriginal().compareTo(separado.getValorTotal()) != 0) {
+            throw new IllegalArgumentException("El total del separado cambió. Cierra la edición y vuelve a abrirla para consultar los datos actuales.");
+        }
+        BigDecimal total = normalizarDinero(request.valorTotal());
+        if (total.signum() <= 0 || total.compareTo(separado.getTotalAbonado()) < 0) {
+            throw new IllegalArgumentException("El total debe ser mayor a cero y no puede ser menor a lo ya abonado.");
+        }
+        boolean cambiaTotal = total.compareTo(separado.getValorTotal()) != 0;
+        if (cambiaTotal && separado.getEstado() != EstadoSeparado.ACTIVO) {
+            throw new IllegalArgumentException("Solo puedes cambiar el total de un separado activo. Los datos de contacto sí pueden editarse.");
+        }
+        separado.setNombreCliente(limpiarRequerido(request.cliente()));
+        separado.setTelefonoCliente(limpiarOpcional(request.telefonoCliente()));
+        separado.setCorreoCliente(limpiarOpcional(request.correoCliente()));
+        separado.setDescripcionArticulo(limpiarRequerido(request.descripcionArticulos()));
+        separado.setObservacion(limpiarOpcional(request.observacion()));
+        if (cambiaTotal) separado.setValorTotal(total);
+        Separado guardado = separadoRepositorio.saveAndFlush(separado);
+        return mapearDetalle(guardado, abonoSeparadoRepositorio.findBySeparadoIdOrderByNumeroAbonoAsc(separadoId));
+    }
+
+    @Transactional
     public SeparadoDetalleResponse registrarAbono(
             UUID separadoId,
             RegistrarAbonoSeparadoRequest request,
             AuthSessionData session
     ) {
-        Separado separado = obtenerSeparado(separadoId);
+        Separado separado = separadoRepositorio.findForUpdate(separadoId)
+                .orElseThrow(() -> new ResourceNotFoundException("No existe el separado seleccionado."));
         BigDecimal valorAbono = normalizarDinero(request.valorAbono());
         separadoValidationService.validarNuevoAbono(separado, valorAbono);
         UsuarioSistema responsableUsuario = resolveResponsibleUser(session);
@@ -228,7 +256,8 @@ public class SeparadosService {
                 separado.getFechaSeparacion(),
                 separado.getFechaEntrega(),
                 separado.getObservacion(),
-                abonos.stream().map(this::mapearAbono).toList()
+                abonos.stream().map(this::mapearAbono).toList(),
+                separado.getCorreoCliente()
         );
     }
 

@@ -51,13 +51,22 @@ public final class DataicoPdfPrinter {
 
     public String imprimir(String url, String numero, BooleanSupplier allowed) throws IOException, InterruptedException, PrinterException {
         checkAllowed(allowed);
-        PrintService printer = selectPrinter(printers.get(), defaultPrinter.get());
+        long started = System.nanoTime();
+        PrintService preferred = defaultPrinter.get();
+        PrintService printer = preferred != null && isAvailable(preferred)
+                ? preferred : selectPrinter(printers.get(), preferred);
+        DesktopPerformanceLog.completed("impresion.seleccion_impresora", started);
         Path directory = Files.createTempDirectory("pos-dataico-print-");
         Path pdf = directory.resolve("factura.pdf");
         try {
             new DataicoPdfDownloader().descargar(url, pdf);
             checkAllowed(allowed);
-            printAction.print(pdf, printer, "Factura Dataico " + (numero == null ? "" : numero), allowed);
+            long submitted = System.nanoTime();
+            try {
+                printAction.print(pdf, printer, "Factura Dataico " + (numero == null ? "" : numero), allowed);
+            } finally {
+                DesktopPerformanceLog.completed("impresion.preparacion_y_cola", submitted);
+            }
             return printer.getName(); // Aceptado por la cola; no confirma salida fisica del papel.
         } finally {
             try {
@@ -121,6 +130,7 @@ public final class DataicoPdfPrinter {
     }
 
     private static void printPdf(Path pdf, PrintService printer, String jobName, BooleanSupplier allowed) throws IOException, PrinterException {
+        long started = System.nanoTime();
         try (PDDocument document = Loader.loadPDF(pdf.toFile())) {
             if (!document.getCurrentAccessPermission().canPrint()) {
                 throw new PrinterException("El PDF no permite impresion.");
@@ -132,8 +142,14 @@ public final class DataicoPdfPrinter {
             job.setCopies(1);
             // Mismo ancho termico del POS normal; largo independiente para cada pagina del PDF.
             job.setPageable(actualSizePages(document, job::validatePage));
+            DesktopPerformanceLog.completed("impresion.preparacion_pdf", started);
             checkAllowed(allowed);
-            job.print();
+            long spool = System.nanoTime();
+            try {
+                job.print();
+            } finally {
+                DesktopPerformanceLog.completed("impresion.envio_cola", spool);
+            }
         }
     }
 }

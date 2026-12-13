@@ -36,6 +36,19 @@ class DataicoPdfDownloaderTest {
     }
 
     @Test
+    void reutilizaLaConexionHttpAunqueSeCreenDistintosDescargadores() throws Exception {
+        var conexiones = new java.util.ArrayList<Integer>();
+        server.createContext("/reutilizable.pdf", exchange -> {
+            conexiones.add(exchange.getRemoteAddress().getPort());
+            responder(exchange, 200, "%PDF-1.7\noriginal".getBytes(StandardCharsets.US_ASCII));
+        });
+        new DataicoPdfDownloader().descargar(baseUrl + "/reutilizable.pdf", carpeta.resolve("primero.pdf"));
+        new DataicoPdfDownloader().descargar(baseUrl + "/reutilizable.pdf", carpeta.resolve("segundo.pdf"));
+        assertEquals(2, conexiones.size());
+        assertEquals(conexiones.get(0), conexiones.get(1));
+    }
+
+    @Test
     void descargaLosBytesOriginalesYResuelveRedireccionSinCredenciales() throws Exception {
         byte[] original = "%PDF-1.7\nDocumento de Dataico\n%%EOF".getBytes(StandardCharsets.US_ASCII);
         AtomicInteger peticionesSinCredenciales = new AtomicInteger();

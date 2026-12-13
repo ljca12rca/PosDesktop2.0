@@ -1,6 +1,6 @@
 # Primera instalación de un cliente
 
-Usar `posdesktop_cliente_nuevo.sql` únicamente en una base PostgreSQL vacía, con la API detenida. Este archivo es una instalación manual del esquema actual hasta V24. No contiene ventas, usuarios de otros negocios, credenciales Dataico ni consecutivos de pruebas.
+Usar `posdesktop_cliente_nuevo.sql` únicamente en una base PostgreSQL vacía, con la API detenida. Este archivo es una instalación manual del esquema actual hasta V25. No contiene ventas, usuarios de otros negocios, credenciales Dataico ni consecutivos de pruebas.
 
 1. Crear la base `posdesktop` y su usuario de conexión si no existen. En Docker, el compose ya los crea; no repetir la creación. El puerto publicado actual es 15432.
 2. Editar los tres valores de `INSERT INTO instalacion_admin` al principio del archivo: usuario, nombre y clave de acceso al POS. La clave debe ser propia (12 caracteres como mínimo; máximo 72 bytes UTF-8). Si incluye una comilla simple, duplicarla dentro del literal SQL.

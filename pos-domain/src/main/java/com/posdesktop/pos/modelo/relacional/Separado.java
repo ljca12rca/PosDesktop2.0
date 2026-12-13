@@ -51,6 +51,9 @@ public class Separado extends EntidadAuditable {
     @Column(length = 40)
     private String telefonoCliente;
 
+    @Column(length = 120)
+    private String correoCliente;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "articulo_id")
     private Articulo articulo;
@@ -139,6 +142,10 @@ public class Separado extends EntidadAuditable {
     public void setTelefonoCliente(String telefonoCliente) {
         this.telefonoCliente = telefonoCliente;
     }
+
+    public String getCorreoCliente() { return correoCliente; }
+
+    public void setCorreoCliente(String correoCliente) { this.correoCliente = correoCliente; }
 
     public Articulo getArticulo() {
         return articulo;

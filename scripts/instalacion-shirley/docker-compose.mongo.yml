@@ -1,0 +1,25 @@
+# Solo MongoDB para un PC nuevo; PostgreSQL y la API corren en Windows.
+name: posdesktop-shirley
+services:
+  mongo:
+    image: mongo:8
+    restart: unless-stopped
+    environment:
+      TZ: America/Bogota
+      MONGO_INITDB_ROOT_USERNAME: pos
+      MONGO_INITDB_ROOT_PASSWORD: pos123
+      MONGO_INITDB_DATABASE: posdesktop_media
+    ports:
+      - "127.0.0.1:27018:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--host", "127.0.0.1", "--port", "27017", "--username", "pos", "--password", "pos123", "--authenticationDatabase", "admin", "--eval", "if (db.runCommand({ping: 1}).ok !== 1) quit(1)"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+
+volumes:
+  mongo_data:
+    name: posdesktop_shirley_mongo_data

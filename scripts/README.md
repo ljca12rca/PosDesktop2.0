@@ -47,9 +47,9 @@ MongoDB
   host: localhost
   port: 27018
   database: posdesktop_media
-  user: pos_app
+  user: pos
   password: pos123
-  authSource: posdesktop_media
+  authSource: admin
 ```
 
 El compose crea:
@@ -211,3 +211,13 @@ mvn -pl pos-desktop -am clean package
 ```
 
 La migracion inicial de la API corre automaticamente con Flyway al arrancar `pos-api`.
+
+La actualización de contactos incorpora V25 (`correo_cliente` opcional en separados). En instalaciones manuales con Flyway deshabilitado, ejecutar `scripts/sql/V25__correo_cliente_separados.sql` antes de abrir la API actualizada. Conserva los registros existentes.
+
+La selección de Consumidor final usa el endpoint dedicado `POST /api/v1/clientes-electronicos/consumidor-final`: reutiliza el registro CC 222222222222 y, si falta, crea únicamente su identidad genérica, sin datos de residencia de otros negocios. Completar dirección y municipio desde Editar cliente si se recuperó un registro ausente. La API y el escritorio deben actualizarse juntos.
+
+En Separados, seleccionar una fila y pulsar **Editar separado** permite corregir cliente, teléfono, correo, artículos y observación. El total solo puede modificarse en un separado activo y nunca por debajo de lo abonado. La edición conserva abonos, ventas, numeración y responsable. Ctrl+S o Ctrl+Enter guarda los cambios. Los contactos se consultan desde el propio separado y se recargan al actualizar la lista; los registros antiguos sin esos datos pueden completarse desde la edición.
+
+La consulta DIAN del formulario envía el tipo de documento seleccionado en una sola petición. Para esta consulta se limitan conexión/lectura a 2/5 segundos (o el valor configurado si es menor), manteniendo los tiempos generales para emitir facturas. El escritorio permite 10 segundos para recibir esa respuesta.
+
+Los tiempos de descarga de PDF, selección de impresora, preparación y envío a la cola se registran en `%USERPROFILE%/posdesktop-media/logs/rendimiento-0.log` (rotación limitada). La consulta externa de terceros también registra su duración en `api.log`. No se registran identificaciones, credenciales ni enlaces del PDF en esos eventos de rendimiento. Las pruebas locales usan servidor e impresora simulados; la duración física debe comprobarse en el equipo del cliente.

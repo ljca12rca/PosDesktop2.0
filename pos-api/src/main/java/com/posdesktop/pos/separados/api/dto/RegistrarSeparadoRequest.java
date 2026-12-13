@@ -4,6 +4,8 @@ import com.posdesktop.pos.modelo.enumeraciones.MedioPagoVenta;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 
 public record RegistrarSeparadoRequest(
@@ -19,6 +21,9 @@ public record RegistrarSeparadoRequest(
         @DecimalMin(value = "20000.00", message = "El abono inicial minimo es de 20.000 COP.")
         BigDecimal abonoInicial,
         String observacion,
-        MedioPagoVenta medioPago
+        MedioPagoVenta medioPago,
+        @Email(message = "El correo del cliente no es válido.")
+        @Size(max = 120, message = "El correo admite hasta 120 caracteres.")
+        String correoCliente
 ) {
 }

@@ -97,6 +97,18 @@ public class ClientesElectronicosService {
                 .toList();
     }
 
+    /** Explicit selection can recover a missing installation seed without replacing customer data. */
+    @Transactional
+    public ClienteElectronicoResponse seleccionarConsumidorFinal() {
+        return clienteRepositorio.findByTipoIdentificacionAndIdentificacion("CC", "222222222222")
+                .map(this::response)
+                .orElseGet(() -> {
+                    clienteRepositorio.crearConsumidorFinalSiFalta(UUID.randomUUID());
+                    return response(clienteRepositorio.findByTipoIdentificacionAndIdentificacion("CC", "222222222222")
+                            .orElseThrow(() -> new IllegalStateException("No se pudo preparar el registro de Consumidor final.")));
+                });
+    }
+
     public ConsultaDianResponse consultarDian(String tipoIdentificacion, String identificacion) {
         TerceroDian tercero = facturacionElectronicaService.consultarTerceroDian("dataico", tipoIdentificacion, identificacion);
         return consultaDianResponse(tercero);

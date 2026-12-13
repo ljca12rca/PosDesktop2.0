@@ -6,8 +6,16 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import jakarta.persistence.LockModeType;
 
 public interface SeparadoRepositorio extends JpaRepository<Separado, UUID> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select separado from Separado separado where separado.id = :id")
+    Optional<Separado> findForUpdate(@Param("id") UUID id);
 
     Optional<Separado> findByNumeroSeparado(String numeroSeparado);
 
