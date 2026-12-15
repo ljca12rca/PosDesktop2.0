@@ -155,6 +155,13 @@ public final class UblDraftGenerator implements GenerateInvoiceDraft, Electronic
         aggregate(xml, "SellersItemIdentification");
         basic(xml, "ID", line.reference());
         xml.writeEndElement();
+        aggregate(xml, "StandardItemIdentification");
+        xml.writeStartElement("cbc", "ID", CBC);
+        xml.writeAttribute("schemeID", "999");
+        xml.writeAttribute("schemeName", "Estándar de adopción del contribuyente");
+        xml.writeCharacters(line.reference());
+        xml.writeEndElement();
+        xml.writeEndElement();
         xml.writeEndElement();
         aggregate(xml, "Price");
         // El precio unitario conserva precision; los importes monetarios se redondean en el calculador.

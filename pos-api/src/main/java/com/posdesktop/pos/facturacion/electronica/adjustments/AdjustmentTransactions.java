@@ -20,6 +20,9 @@ public class AdjustmentTransactions {
     private final VentaRepositorio sales;private final FiscalDocumentRepository documents;private final FiscalEventRepository events;
     private final DianSettingsRepository dian;private final FiscalSecretVault vault;private final FiscalJson json;
     private final DianSubmissionRepository submissions;
+    private FiscalIncidentRepository incidents;
+    @org.springframework.beans.factory.annotation.Autowired
+    public void incidentPolicy(FiscalIncidentRepository incidents){this.incidents=incidents;}
     public AdjustmentTransactions(FiscalAdjustmentRepository adjustments,AdjustmentNumberingRepository numbering,VentaRepositorio sales,
             FiscalDocumentRepository documents,FiscalEventRepository events,DianSettingsRepository dian,FiscalSecretVault vault,FiscalJson json,DianSubmissionRepository submissions){
         this.adjustments=adjustments;this.numbering=numbering;this.sales=sales;this.documents=documents;this.events=events;this.dian=dian;this.vault=vault;this.json=json;this.submissions=submissions;
@@ -57,6 +60,7 @@ public class AdjustmentTransactions {
         validate(source,r);var existing=adjustments.findByRequestId(r.requestId());if(existing.isPresent())return replay(existing.get(),r);
         // Mismo orden de bloqueos que los borradores DIAN: configuracion, venta y numeracion.
         DianSettings config="DIAN_DIRECT".equals(source.provider())?dian.lockSettings(source.environment()).orElseThrow():null;
+        if(config!=null&&incidents!=null&&incidents.findFirstByEnvironmentAndIssuerNitAndRestoredAtIsNull(source.environment(),source.account()).isPresent())throw new FiscalConflictException("No se generan notas en contingencia. Registra el restablecimiento antes de guardar el ajuste.");
         sales.findForFiscalUpdate(source.saleId()).orElseThrow(()->new ResourceNotFoundException("No existe la venta original."));
         existing=adjustments.findByRequestId(r.requestId());if(existing.isPresent())return replay(existing.get(),r);
         var n=numbering.lock(source.context()).orElseThrow(()->new IllegalArgumentException("Configura la numeracion del modulo."));
@@ -74,15 +78,15 @@ public class AdjustmentTransactions {
     }
     private FiscalAdjustmentRecord replay(FiscalAdjustmentRecord a,Request request){if(!snapshot(a).requestHash().equals(json.hash(json.write(request))))throw new FiscalConflictException("La solicitud ya existe con otros datos. Vuelve a cargar el ajuste.");return a;}
     private String generateXml(AdjustmentSnapshot s,DianSettings settings){
-        if(!"PRUEBAS".equals(s.source().environment()))throw new IllegalArgumentException("DIAN directa esta disponible como borrador de PRUEBAS.");
+        FiscalSettingsService.environment(s.source().environment());
         var saved=json.read(settings.getDatosJson(),DianConfiguration.class);var original=s.source().dian();
         if(!saved.softwareId().equals(original.profile().softwareId())||!saved.issuer().identification().equals(original.invoice().issuer().identification()))throw new IllegalArgumentException("El software o emisor DIAN cambio. Restaura la configuracion de la factura original.");
-        var old=original.invoice();var lines=s.plan().allocations().stream().map(AdjustmentCalculator.Allocation::line).toList();var date=s.issuedAt().toLocalDate();
+        var old=original.invoice();var lines=s.plan().allocations().stream().map(AdjustmentCalculator.Allocation::line).toList();var date=s.issuedAt().atZoneSameInstant(ZoneOffset.ofHours(-5)).toLocalDate();
         var note=new FiscalInvoice(old.sourceSaleId(),s.number(),s.issuedAt(),old.currency(),old.issuer(),old.customer(),new FiscalInvoice.Numbering(s.prefix(),"1",date,date,1,Long.MAX_VALUE),new FiscalInvoice.Payment(old.payment().meansCode(),date,old.number()),lines,s.plan().total());
         var stored=vault.decrypt(settings.getSecretosCifrados(),s.source().environment());if(stored.softwarePin()==null)throw new IllegalArgumentException("Configura el PIN de software DIAN.");
         char[] pin=stored.softwarePin().toCharArray();
         try(var secrets=new DianSecrets("NOT-USED-IN-NOTES".toCharArray(),pin)){
-            return new DianAdjustmentGenerator().generate(note,original.profile(),secrets,s.plan().kind(),new DianAdjustmentGenerator.Reference(old.number(),s.source().cufe(),s.source().date()),s.observation()).xml();
+            return new DianAdjustmentGenerator().generate(note,original.profile(),secrets,s.plan().kind(),new DianAdjustmentGenerator.Reference(old.number(),s.source().cufe(),s.source().date(),documents.findById(s.source().id()).map(d->"DIAN_TRANSCRIPTION_V1".equals(d.getFormato())).orElse(false)?"CUDE-SHA384":"CUFE-SHA384"),s.observation()).xml();
         }finally{Arrays.fill(pin,'\0');}
     }
     private void validate(AdjustmentSource s,Request r){

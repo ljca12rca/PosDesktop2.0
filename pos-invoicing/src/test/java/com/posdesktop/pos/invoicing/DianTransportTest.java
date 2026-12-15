@@ -23,8 +23,24 @@ class DianTransportTest {
         assertThrows(IllegalArgumentException.class,()->new DianZipPackage().create(XadesSignatureTest.draft(),0x100000000L,2026));
     }
     @Test void zipReceiptNeverMeansDocumentAcceptance(){var r=parser.upload(soap("<SendTestSetAsyncResponse xmlns=\""+DianSoapResponseParser.WCF+"\"><SendTestSetAsyncResult xmlns:u=\""+DianSoapResponseParser.UPLOAD+"\"><u:ZipKey>abc-123</u:ZipKey></SendTestSetAsyncResult></SendTestSetAsyncResponse>"));assertEquals(DianSoapResponseParser.State.RECEIVED,r.state());assertEquals("abc-123",r.trackId());}
-    @Test void acceptsOnlyPositiveCorrelatedResultWithoutErrors(){assertEquals(DianSoapResponseParser.State.ACCEPTED,parser.status(status("00",true,KEY,FILE,""),"GetStatusZip",KEY,FILE).state());assertEquals(DianSoapResponseParser.State.UNKNOWN,parser.status(status("00",true,"b".repeat(96),FILE,""),"GetStatusZip",KEY,FILE).state());assertEquals(DianSoapResponseParser.State.UNKNOWN,parser.status(status("00",true,KEY,"other.xml",""),"GetStatusZip",KEY,FILE).state());assertEquals(DianSoapResponseParser.State.UNKNOWN,parser.status(status("00",true,KEY,FILE,"<r:ErrorMessage><a:string xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\">Regla incumplida</a:string></r:ErrorMessage>"),"GetStatusZip",KEY,FILE).state());}
-    @Test void distinguishesPendingRejectedAndTechnicalFault(){assertEquals(DianSoapResponseParser.State.PENDING,parser.status(status("98",false,"",FILE,""),"GetStatusZip",KEY,FILE).state());assertEquals(DianSoapResponseParser.State.REJECTED,parser.status(status("99",false,KEY,FILE,""),"GetStatusZip",KEY,FILE).state());assertEquals(DianSoapResponseParser.State.FAULT,parser.upload(soap("<s:Fault><s:Reason><s:Text>Error</s:Text></s:Reason></s:Fault>")).state());assertEquals(DianSoapResponseParser.State.UNKNOWN,parser.upload("not XML").state());}
+    @Test void productionReceiptUsesItsOwnOperationAndNeverMeansAcceptance(){
+        String body=soap("<SendBillAsyncResponse xmlns=\""+DianSoapResponseParser.WCF+"\"><SendBillAsyncResult xmlns:u=\""+DianSoapResponseParser.UPLOAD+"\"><u:ZipKey>prod-123</u:ZipKey></SendBillAsyncResult></SendBillAsyncResponse>");
+        assertEquals(DianSoapResponseParser.State.RECEIVED,parser.upload(body,"SendBillAsync").state());
+        assertEquals(DianSoapResponseParser.State.UNKNOWN,parser.upload(body).state());
+        assertThrows(IllegalArgumentException.class,()->parser.upload(body,"SendUntrusted"));
+    }
+    @Test void acceptsOnlyPositiveCorrelatedResultWithoutErrors(){
+        assertEquals(DianSoapResponseParser.State.ACCEPTED,parser.status(status("00",true,KEY,FILE,""),"GetStatusZip",KEY,FILE).state());
+        assertEquals(DianSoapResponseParser.State.ACCEPTED,parser.status(status("00",true,KEY,FILE,"<r:ErrorMessage><a:string xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\">Regla: FAJ43b, Notificación: Nombre informado No corresponde al registrado en el RUT.</a:string></r:ErrorMessage>"),"GetStatusZip",KEY,FILE).state());
+        assertEquals(DianSoapResponseParser.State.UNKNOWN,parser.status(status("00",true,"b".repeat(96),FILE,""),"GetStatusZip",KEY,FILE).state());assertEquals(DianSoapResponseParser.State.UNKNOWN,parser.status(status("00",true,KEY,"other.xml",""),"GetStatusZip",KEY,FILE).state());assertEquals(DianSoapResponseParser.State.UNKNOWN,parser.status(status("00",true,KEY,FILE,"<r:ErrorMessage><a:string xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\">Regla incumplida</a:string></r:ErrorMessage>"),"GetStatusZip",KEY,FILE).state());
+    }
+    @Test void distinguishesPendingRejectedAndTechnicalFault(){
+        assertEquals(DianSoapResponseParser.State.PENDING,parser.status(status("98",false,"",FILE,""),"GetStatusZip",KEY,FILE).state());
+        assertEquals(DianSoapResponseParser.State.PENDING,parser.status(status("",false,"","","<r:StatusDescription>Batch en proceso de validación.</r:StatusDescription>"),"GetStatusZip",KEY,FILE).state());
+        assertEquals(DianSoapResponseParser.State.REJECTED,parser.status(status("99",false,KEY,FILE,""),"GetStatusZip",KEY,FILE).state());
+        assertEquals(DianSoapResponseParser.State.FAULT,parser.upload(soap("<s:Fault><s:Reason><s:Text>Error</s:Text></s:Reason></s:Fault>")).state());
+        assertEquals(DianSoapResponseParser.State.UNKNOWN,parser.upload("not XML").state());
+    }
     @Test void blocksExternalEntitiesAndAmbiguousMatches(){String xml=status("00",true,KEY,FILE,"");int start=xml.indexOf("<r:DianResponse>"),end=xml.indexOf("</r:DianResponse>")+"</r:DianResponse>".length();String duplicate=xml.substring(start,end);assertEquals(DianSoapResponseParser.State.UNKNOWN,parser.status(xml.replace("</GetStatusZipResult>",duplicate+"</GetStatusZipResult>"),"GetStatusZip",KEY,FILE).state());assertEquals(DianSoapResponseParser.State.UNKNOWN,parser.upload("<!DOCTYPE a [<!ENTITY x SYSTEM 'file:///invalid'>]>"+xml).state());}
     @Test void decodesApplicationResponseAndSupportsDocumentKeyFallback(){
         String application="<ApplicationResponse xmlns=\"urn:oasis:names:specification:ubl:schema:xsd:ApplicationResponse-2\"/>";

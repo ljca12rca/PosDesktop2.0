@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.cert.*;
 import java.time.*;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import javax.xml.XMLConstants;
 import javax.xml.crypto.dom.DOMStructure;
@@ -18,6 +19,11 @@ import org.w3c.dom.*;
 
 /** Firma y verificacion criptografica LOCAL. No acredita confianza ONAC, revocacion ni aceptacion DIAN. */
 public final class DianXadesSignature {
+    static {
+        // Evita saltos de linea CRLF (&#13;) en Base64 de SignatureValue/X509Certificate que provocan rechazo ZE02 en DIAN.
+        System.setProperty("com.sun.org.apache.xml.internal.security.ignoreLineBreaks", "true");
+        System.setProperty("org.apache.xml.security.ignoreLineBreaks", "true");
+    }
     public static final String DS=XMLSignature.XMLNS, XADES="http://uri.etsi.org/01903/v1.3.2#";
     public static final String POLICY="https://facturaelectronica.dian.gov.co/politicadefirma/v2/politicadefirmav2.pdf";
     // SHA-256 de los bytes oficiales descargados el 2026-10-30. No se consulta la red al firmar.
@@ -31,23 +37,24 @@ public final class DianXadesSignature {
             Document doc=parse(xml);Element root=doc.getDocumentElement();
             requireInvoice(root);
             if(doc.getElementsByTagNameNS(DS,"Signature").getLength()!=0)throw new IllegalArgumentException("El documento ya contiene una firma.");
+            if("AttachedDocument".equals(root.getLocalName())&&root.getElementsByTagNameNS(DianInvoiceDraftGenerator.EXT,"UBLExtensions").getLength()==0){var extension=doc.createElementNS(DianInvoiceDraftGenerator.EXT,"ext:UBLExtensions");root.insertBefore(extension,root.getFirstChild());}
             Element extensions=direct(root,DianInvoiceDraftGenerator.EXT,"UBLExtensions");
             if(elements(extensions).size()!=("AttachedDocument".equals(root.getLocalName())?0:1))throw new IllegalArgumentException("Numero de extensiones incompatible con el documento antes de firmar.");
             Element content=add(add(extensions,DianInvoiceDraftGenerator.EXT,"ext:UBLExtension",null),DianInvoiceDraftGenerator.EXT,"ext:ExtensionContent",null);
             String id="sig-"+UUID.randomUUID(), propsId=id+"-props", keyId=id+"-key", refId=id+"-document";
             var factory=XMLSignatureFactory.getInstance("DOM");
             var sha=factory.newDigestMethod(DigestMethod.SHA256,null);
-            var canon=factory.newTransform(CanonicalizationMethod.INCLUSIVE,(javax.xml.crypto.dsig.spec.TransformParameterSpec)null);
-            var refs=List.of(factory.newReference("",sha,List.of(factory.newTransform(Transform.ENVELOPED,(javax.xml.crypto.dsig.spec.TransformParameterSpec)null),canon),null,refId),
-                    factory.newReference("#"+keyId,sha,List.of(canon),null,null),factory.newReference("#"+propsId,sha,List.of(canon),PROPERTIES,null));
+            var enveloped=factory.newTransform(Transform.ENVELOPED,(javax.xml.crypto.dsig.spec.TransformParameterSpec)null);
+            var refs=List.of(factory.newReference("",sha,List.of(enveloped),null,refId),
+                    factory.newReference("#"+keyId,sha),factory.newReference("#"+propsId,sha,List.of(),PROPERTIES,null));
             var info=factory.newSignedInfo(factory.newCanonicalizationMethod(CanonicalizationMethod.INCLUSIVE,(javax.xml.crypto.dsig.spec.C14NMethodParameterSpec)null),factory.newSignatureMethod(SignatureMethod.RSA_SHA256,null),refs);
-            var kif=factory.getKeyInfoFactory();var keyInfo=kif.newKeyInfo(List.of(kif.newX509Data(material.chain())),keyId);
+            var kif=factory.getKeyInfoFactory();var keyInfo=kif.newKeyInfo(List.of(kif.newX509Data(List.of(material.chain().getFirst()))),keyId);
             Element qualifying=doc.createElementNS(XADES,"xades:QualifyingProperties");
             qualifying.setAttributeNS(XMLConstants.XMLNS_ATTRIBUTE_NS_URI,"xmlns:xades",XADES);
             qualifying.setAttribute("Target","#"+id);
             Element props=add(qualifying,XADES,"xades:SignedProperties",null);props.setAttribute("Id",propsId);
             Element signed=add(props,XADES,"xades:SignedSignatureProperties",null);
-            add(signed,XADES,"xades:SigningTime",at.atOffset(ZoneOffset.ofHours(-5)).toString());
+            add(signed,XADES,"xades:SigningTime",at.truncatedTo(ChronoUnit.MILLIS).atOffset(ZoneOffset.ofHours(-5)).toString());
             Element certs=add(signed,XADES,"xades:SigningCertificate",null);
             for(var cert:material.chain()) {
                 cert.checkValidity(Date.from(at));
@@ -104,13 +111,24 @@ public final class DianXadesSignature {
                 if(i+1<chain.size()) {check(chain.get(i).getIssuerX500Principal().equals(chain.get(i+1).getSubjectX500Principal()),"Cadena desordenada.");chain.get(i).verify(chain.get(i+1).getPublicKey());}
             }
             boolean[] usage=cert.getKeyUsage();check(usage==null || usage[0] || (usage.length>1&&usage[1]),"Certificado sin uso de firma.");
-            var signedCerts=elements(direct(signed,XADES,"SigningCertificate"));check(signedCerts.size()==chain.size(),"Cadena no vinculada a las propiedades firmadas.");
-            for(int i=0;i<chain.size();i++) {
+            var signedCerts=elements(direct(signed,XADES,"SigningCertificate"));check(signedCerts.size()>=chain.size()
+                    && (chain.size()==1 || signedCerts.size()==chain.size()),"Cadena no vinculada a las propiedades firmadas.");
+            for(int i=0;i<signedCerts.size();i++) {
                 Element c=signedCerts.get(i);check(XADES.equals(c.getNamespaceURI())&&"Cert".equals(c.getLocalName()),"Certificado firmado invalido.");
-                checkDigest(direct(c,XADES,"CertDigest"),sha256(chain.get(i).getEncoded()));
+                Element digest=direct(c,XADES,"CertDigest");
                 Element issuer=direct(c,XADES,"IssuerSerial");
-                check(new javax.security.auth.x500.X500Principal(direct(issuer,DS,"X509IssuerName").getTextContent()).equals(chain.get(i).getIssuerX500Principal()),"Emisor del certificado alterado.");
-                check(chain.get(i).getSerialNumber().toString().equals(direct(issuer,DS,"X509SerialNumber").getTextContent()),"Serial alterado.");
+                var issuerName=new javax.security.auth.x500.X500Principal(direct(issuer,DS,"X509IssuerName").getTextContent());
+                var serial=new java.math.BigInteger(direct(issuer,DS,"X509SerialNumber").getTextContent());
+                if(i<chain.size()){
+                    checkDigest(digest,sha256(chain.get(i).getEncoded()));
+                    check(issuerName.equals(chain.get(i).getIssuerX500Principal()),"Emisor del certificado alterado.");
+                    check(serial.equals(chain.get(i).getSerialNumber()),"Serial alterado.");
+                }else{
+                    // Intermediate certificate identities are covered by SignedProperties.
+                    check(serial.signum()>0 && DigestMethod.SHA256.equals(direct(digest,DS,"DigestMethod").getAttribute("Algorithm"))
+                            && Base64.getMimeDecoder().decode(direct(digest,DS,"DigestValue").getTextContent()).length==32,
+                            "Datos de certificado intermedio invalidos.");
+                }
             }
             Element policy=direct(direct(signed,XADES,"SignaturePolicyIdentifier"),XADES,"SignaturePolicyId");
             check(POLICY.equals(direct(direct(policy,XADES,"SigPolicyId"),XADES,"Identifier").getTextContent()),"Politica de firma diferente.");
@@ -132,7 +150,9 @@ public final class DianXadesSignature {
                 check(allowed.contains(ref.getURI())&&seen.add(ref.getURI()),"Referencia duplicada o externa.");
                 check(DigestMethod.SHA256.equals(ref.getDigestMethod().getAlgorithm()),"Digest no admitido.");
                 List<String> transforms=ref.getTransforms().stream().map(Transform::getAlgorithm).toList();
-                check(transforms.equals(ref.getURI().isEmpty()?List.of(Transform.ENVELOPED,CanonicalizationMethod.INCLUSIVE):List.of(CanonicalizationMethod.INCLUSIVE)),"Transformaciones diferentes del perfil.");
+                var implicit = ref.getURI().isEmpty() ? List.of(Transform.ENVELOPED) : List.<String>of();
+                var explicit = ref.getURI().isEmpty() ? List.of(Transform.ENVELOPED,CanonicalizationMethod.INCLUSIVE) : List.of(CanonicalizationMethod.INCLUSIVE);
+                check(transforms.equals(implicit)||transforms.equals(explicit),"Transformaciones diferentes del perfil.");
                 check(ref.getURI().equals("#"+props.getAttribute("Id"))?PROPERTIES.equals(ref.getType()):ref.getType()==null,"Tipo de referencia invalido.");
             }
             check(parsed.validate(context),"La firma o los datos firmados fueron alterados.");

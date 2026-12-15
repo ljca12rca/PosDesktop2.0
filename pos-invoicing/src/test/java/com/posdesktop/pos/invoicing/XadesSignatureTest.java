@@ -39,6 +39,11 @@ class XadesSignatureTest {
         }
     }
     String signed(){return signer.sign(draft(),Pkcs12SigningKey.load(p12,PASSWORD,NOW),NOW);}
+    @Test void signsContingencyContainerWithoutInventingDianAcceptance(){
+        var draft=new DianContingencyGenerator().dianOutage(draft());var key=Pkcs12SigningKey.load(p12,PASSWORD,NOW);var source=signer.sign(draft.xml(),key,NOW);
+        var container=new DianAttachedDocumentGenerator().generateContingency(source,UUID.randomUUID(),NOW);var signed=signer.sign(container,key,NOW);
+        assertTrue(signer.verify(signed,NOW).valid());assertTrue(OfflineUblValidator.dian19Container().validate(signed).structurallyValid());assertFalse(signed.contains("<ApplicationResponse"));assertTrue(signed.contains("SIN VALIDEZ FISCAL"));
+    }
     static String response(String source,String code)throws Exception{
         var identity=com.posdesktop.pos.invoicing.infrastructure.transport.DianDocumentIdentity.read(source);
         String raw="<ApplicationResponse xmlns=\"urn:oasis:names:specification:ubl:schema:xsd:ApplicationResponse-2\" xmlns:cbc=\""+DianInvoiceDraftGenerator.CBC+"\" xmlns:cac=\""+DianInvoiceDraftGenerator.CAC+"\" xmlns:ext=\""+DianInvoiceDraftGenerator.EXT+"\"><ext:UBLExtensions><ext:UBLExtension><ext:ExtensionContent/></ext:UBLExtension></ext:UBLExtensions><cbc:ID>AR-TEST</cbc:ID><cbc:IssueDate>"+java.time.LocalDate.now(java.time.ZoneOffset.ofHours(-5))+"</cbc:IssueDate><cbc:IssueTime>10:00:00-05:00</cbc:IssueTime><cac:DocumentResponse><cac:Response><cbc:ResponseCode>"+code+"</cbc:ResponseCode></cac:Response><cac:DocumentReference><cbc:ID>"+identity.number()+"</cbc:ID><cbc:UUID>"+identity.key()+"</cbc:UUID></cac:DocumentReference></cac:DocumentResponse></ApplicationResponse>";
@@ -61,20 +66,40 @@ class XadesSignatureTest {
         Path output=Path.of("target/signature-review");Files.createDirectories(output);Files.writeString(output.resolve("ApplicationResponse.xml"),ar);Files.writeString(output.resolve("AttachedDocument.xml"),container);
     }
     @Test void containersSupportCreditAndDebitNotesWithTheirCude()throws Exception{for(var kind:List.of(AdjustmentKind.RETURN,AdjustmentKind.INCREASE)){String source=signer.sign(AdjustmentTest.xml(kind),Pkcs12SigningKey.load(p12,PASSWORD,NOW),NOW);String container=signer.sign(new DianAttachedDocumentGenerator().generate(source,response(source,"02"),UUID.randomUUID(),NOW),Pkcs12SigningKey.load(p12,PASSWORD,NOW),NOW);assertTrue(signer.verify(container,NOW).valid());assertTrue(container.contains("CUDE-SHA384"));assertTrue(OfflineUblValidator.dian19Container().validate(container).structurallyValid());}}
-    @Test void soapSignsDestinationTimestampBodyAndActionAndDetectsTampering()throws Exception {
+    @Test void soapUsesDirectCertificateReferenceAndSignsDestinationAndTimestamp()throws Exception {
         var envelope=new DianSoapEnvelope();var endpoint=java.net.URI.create("https://vpfe-hab.dian.gov.co/WcfDianCustomerServices.svc");
         var archive=new com.posdesktop.pos.invoicing.infrastructure.transport.DianZipPackage().create(signed(),11,2026);
         var key=Pkcs12SigningKey.load(p12,PASSWORD,NOW);UUID testSet=UUID.randomUUID();
         var request=envelope.send(endpoint,archive,testSet,key,NOW);
         assertTrue(envelope.verify(request.xml(),endpoint,NOW));
-        assertFalse(envelope.verify(request.xml().replace(testSet.toString(),UUID.randomUUID().toString()),endpoint,NOW));
+        var soap = DianInvoiceDraftGenerator.parse(request.xml());
+        var token = (org.w3c.dom.Element) soap.getElementsByTagNameNS(DianSoapEnvelope.WSSE, "BinarySecurityToken").item(0);
+        var tokenReference = (org.w3c.dom.Element) soap.getElementsByTagNameNS(DianSoapEnvelope.WSSE, "Reference").item(0);
+        assertEquals("#" + token.getAttributeNS(DianSoapEnvelope.WSU, "Id"), tokenReference.getAttribute("URI"));
+        assertEquals(token.getAttribute("ValueType"), tokenReference.getAttribute("ValueType"));
+        assertFalse(envelope.verify(request.xml().replace(tokenReference.getAttribute("URI"), "#other-certificate"),endpoint,NOW));
+        assertEquals(0,soap.getElementsByTagNameNS(DianSoapEnvelope.WSSE,"KeyIdentifier").getLength());
+        var created = soap.getElementsByTagNameNS(DianSoapEnvelope.WSU, "Created").item(0).getTextContent();
+        var expires = soap.getElementsByTagNameNS(DianSoapEnvelope.WSU, "Expires").item(0).getTextContent();
+        assertTrue(created.matches(".*\\.\\d{3}Z"));
+        assertEquals(60,java.time.Duration.between(Instant.parse(created),Instant.parse(expires)).toSeconds());
+        String anotherTimestamp=expires.substring(0,expires.length()-5)+".999Z";
+        assertFalse(envelope.verify(request.xml().replace(expires,anotherTimestamp),endpoint,NOW));
         assertFalse(envelope.verify(request.xml(),java.net.URI.create("https://example.invalid"),NOW));
-        assertFalse(envelope.verify(request.xml(),endpoint,NOW.plusSeconds(301)));
-        assertFalse(envelope.verify(request.xml().replace("SendTestSetAsync","GetStatus"),endpoint,NOW));
+        assertFalse(envelope.verify(request.xml(),endpoint,NOW.plusSeconds(60)));
+        assertFalse(envelope.verify(request.xml().replace("wcf:SendTestSetAsync","wcf:GetStatus"),endpoint,NOW));
         assertTrue(envelope.verify(envelope.status(endpoint,"SIM-123",true,key,NOW).xml(),endpoint,NOW));
         assertTrue(envelope.verify(envelope.status(endpoint,"a".repeat(96),false,key,NOW).xml(),endpoint,NOW));
         assertFalse(request.xml().contains(new String(PASSWORD)));assertFalse(request.xml().contains("PRIVATE KEY"));
         Path review=Path.of("target/signature-review");Files.createDirectories(review);Files.writeString(review.resolve("SoapEnvelope.xml"),request.xml());Files.write(review.resolve(archive.zipName()),archive.bytes());
+    }
+    @Test void productionSoapIsSignedForProductionAndContainsNoTestSet()throws Exception{
+        var envelope=new DianSoapEnvelope();var endpoint=java.net.URI.create("https://vpfe.dian.gov.co/WcfDianCustomerServices.svc");
+        var archive=new com.posdesktop.pos.invoicing.infrastructure.transport.DianZipPackage().create(signed(),12,2026);
+        var key=Pkcs12SigningKey.load(p12,PASSWORD,NOW);var request=envelope.production(endpoint,archive,key,NOW);
+        assertTrue(envelope.verify(request.xml(),endpoint,NOW));assertTrue(request.action().endsWith("/SendBillAsync"));assertFalse(request.xml().contains("testSetId"));
+        assertFalse(envelope.verify(request.xml(),java.net.URI.create("https://vpfe-hab.dian.gov.co/WcfDianCustomerServices.svc"),NOW));
+        assertFalse(envelope.verify(request.xml().replace("wcf:SendBillAsync","wcf:SendTestSetAsync"),endpoint,NOW));
     }
     @Test void signsReparsedDianXmlAndValidatesAllThreeReferences()throws Exception {
         String xml=signed();var validation=signer.verify(xml,NOW);
@@ -83,8 +108,13 @@ class XadesSignatureTest {
         assertTrue(OfflineUblValidator.dian19().validate(xml).structurallyValid());
         var doc=DianInvoiceDraftGenerator.parse(xml);
         assertEquals(3,doc.getElementsByTagNameNS(DianXadesSignature.DS,"Reference").getLength());
+        assertEquals(1,doc.getElementsByTagNameNS(DianXadesSignature.DS,"X509Certificate").getLength());
+        var transforms=doc.getElementsByTagNameNS(DianXadesSignature.DS,"Transform");
+        assertEquals(1,transforms.getLength());
+        assertEquals(javax.xml.crypto.dsig.Transform.ENVELOPED,((org.w3c.dom.Element)transforms.item(0)).getAttribute("Algorithm"));
         assertEquals(2,doc.getElementsByTagNameNS(DianInvoiceDraftGenerator.EXT,"UBLExtension").getLength());
         assertFalse(xml.contains("PRIVATE KEY"));assertFalse(xml.contains(new String(PASSWORD)));
+        assertFalse(xml.contains("&#13;"));
         Path output=Path.of("target","signature-review","signed-test-invoice.xml");Files.createDirectories(output.getParent());Files.writeString(output,xml);
     }
     @Test void detectsChangesToAmountDescriptionAndSigningProperties(){

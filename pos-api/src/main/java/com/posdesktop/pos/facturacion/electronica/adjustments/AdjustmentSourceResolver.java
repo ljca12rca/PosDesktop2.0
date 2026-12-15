@@ -17,26 +17,31 @@ import org.springframework.stereotype.Service;
 public class AdjustmentSourceResolver {
     private final FacturaElectronicaRepositorio invoices;private final FiscalDocumentRepository documents;
     private final DataicoConfiguracionService settings;private final AdjustmentGateway dataico;private final FiscalJson json;
+    private final DianAcceptanceService acceptance;
     public record Candidate(UUID id,String provider,String number,String customer,String environment,BigDecimal total) { }
-    public AdjustmentSourceResolver(FacturaElectronicaRepositorio invoices,FiscalDocumentRepository documents,DataicoConfiguracionService settings,AdjustmentGateway dataico,FiscalJson json){this.invoices=invoices;this.documents=documents;this.settings=settings;this.dataico=dataico;this.json=json;}
+    public AdjustmentSourceResolver(FacturaElectronicaRepositorio invoices,FiscalDocumentRepository documents,DataicoConfiguracionService settings,AdjustmentGateway dataico,FiscalJson json){this(invoices,documents,settings,dataico,json,null);}
+    @org.springframework.beans.factory.annotation.Autowired
+    public AdjustmentSourceResolver(FacturaElectronicaRepositorio invoices,FiscalDocumentRepository documents,DataicoConfiguracionService settings,AdjustmentGateway dataico,FiscalJson json,DianAcceptanceService acceptance){this.invoices=invoices;this.documents=documents;this.settings=settings;this.dataico=dataico;this.json=json;this.acceptance=acceptance;}
     public List<Candidate> search(String query){
         if(query==null||query.isBlank()||query.length()>80)throw new IllegalArgumentException("Escribe numero de factura o nombre del cliente (hasta 80 caracteres).");
         var result=new ArrayList<Candidate>();
         for(var f:invoices.findTop20ByNumeroFacturaContainingIgnoreCaseOrClienteNombreContainingIgnoreCaseOrderByFechaEmisionDesc(query.trim(),query.trim()))if("DATAICO".equals(f.getProveedor()))result.add(new Candidate(f.getId(),"DATAICO",f.getNumeroFactura(),f.getClienteNombre(),"Consultar",f.getTotal()));
-        for(var f:documents.findTop20ByFormatoAndNumeroContainingIgnoreCaseOrderByCreadoEnDesc("DIAN_INVOICE_V1",query.trim()))if("PRUEBAS".equals(f.getAmbiente()))result.add(new Candidate(f.getId(),"DIAN_DIRECT",f.getNumero(),f.getClienteNombre(),f.getAmbiente(),f.getTotal()));
+        for(var f:documents.searchAdjustmentInvoices(query.trim(),org.springframework.data.domain.PageRequest.of(0,20)))if("PRUEBAS".equals(f.getAmbiente())||(acceptance!=null&&acceptance.accepted(f.getId())))result.add(new Candidate(f.getId(),"DIAN_DIRECT",f.getNumero(),f.getClienteNombre(),f.getAmbiente(),f.getTotal()));
         return result;
     }
     public AdjustmentSource resolve(String provider,UUID id){return switch(provider){case "DIAN_DIRECT"->direct(id);case "DATAICO"->dataico(id);default->throw new IllegalArgumentException("Proveedor de factura invalido.");};}
     private AdjustmentSource direct(UUID id){
         var doc=documents.findById(id).orElseThrow(()->new ResourceNotFoundException("No existe la factura de origen."));
-        if(!"DIAN_DIRECT".equals(doc.getProveedor())||!"DIAN_INVOICE_V1".equals(doc.getFormato())||!"PRUEBAS".equals(doc.getAmbiente()))throw new IllegalArgumentException("Selecciona un borrador de factura DIAN del ambiente PRUEBAS.");
+        if(!"DIAN_DIRECT".equals(doc.getProveedor())||!Set.of("DIAN_INVOICE_V1","DIAN_TRANSCRIPTION_V1","DIAN_CONTINGENCY_V1").contains(doc.getFormato())||!Set.of("PRUEBAS","PRODUCCION").contains(doc.getAmbiente()))throw new IllegalArgumentException("Selecciona una factura DIAN de origen.");
+        if("PRODUCCION".equals(doc.getAmbiente())&&(acceptance==null||!acceptance.accepted(id)))throw new IllegalArgumentException("La factura original debe estar aceptada realmente por DIAN antes de ajustarla.");
         if(!json.hash(doc.getSnapshotJson()+"\n"+doc.getXml()).equals(doc.getHuella()))throw new IllegalArgumentException("La evidencia original no coincide con su huella.");
         var snapshot=json.read(doc.getSnapshotJson(),FiscalDraftService.Snapshot.class);var invoice=snapshot.invoice();
         if(!invoice.adjustments().isEmpty()||!invoice.withholdings().isEmpty()||invoice.payableRounding().signum()!=0)throw new IllegalArgumentException("Esta factura incluye ajustes globales o retenciones. Se requiere distribuirlos explicitamente antes de devolverla.");
         try {
             var xml=DianInvoiceDraftGenerator.parse(doc.getXml());String cufe=xml.getElementsByTagNameNS(DianInvoiceDraftGenerator.CBC,"UUID").item(0).getTextContent();
-            new DianAdjustmentGenerator.Reference(invoice.number(),cufe,invoice.issuedAt().toLocalDate());
-            return new AdjustmentSource(id,doc.getVentaId(),doc.getClienteId(),"DIAN_DIRECT",doc.getAmbiente(),doc.getCuenta(),null,invoice.number(),null,cufe,invoice.issuedAt().toLocalDate(),doc.getClienteNombre(),doc.getTotal(),invoice.lines(),snapshot,Map.of(),doc.getHuella());
+            var issueDate=invoice.issuedAt().atZoneSameInstant(java.time.ZoneOffset.ofHours(-5)).toLocalDate();
+            new DianAdjustmentGenerator.Reference(invoice.number(),cufe,issueDate);
+            return new AdjustmentSource(id,doc.getVentaId(),doc.getClienteId(),"DIAN_DIRECT",doc.getAmbiente(),doc.getCuenta(),null,invoice.number(),null,cufe,issueDate,doc.getClienteNombre(),doc.getTotal(),invoice.lines(),snapshot,Map.of(),doc.getHuella());
         }catch(RuntimeException e){throw e;}catch(Exception e){throw new IllegalArgumentException("No se pudo leer el XML original.");}
     }
     @SuppressWarnings("unchecked") private AdjustmentSource dataico(UUID id){

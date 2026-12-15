@@ -13,6 +13,13 @@ import org.w3c.dom.*;
 public final class ApplicationResponseVerifier {
     public record Result(boolean signatureValid,boolean correlated,boolean trusted,String certificateSha256,String responseCode,List<String> issues){public Result{issues=List.copyOf(issues);}}
     public Result verify(String xml,String number,String key,Set<String> trustedFingerprints,Instant at){
+        return verifyInternal(xml,number,key,trustedFingerprints,at,false);
+    }
+    /** Solo para HABILITACION cuando el ambiente de pruebas DIAN firma con su certificado vencido fijado por huella. */
+    public Result verifyAllowingExpiredPinned(String xml,String number,String key,Set<String> trustedFingerprints,Instant at){
+        return verifyInternal(xml,number,key,trustedFingerprints,at,true);
+    }
+    private Result verifyInternal(String xml,String number,String key,Set<String> trustedFingerprints,Instant at,boolean allowExpiredPinned){
         try{
             if(xml==null||xml.length()>3_000_000)throw new IllegalArgumentException();
             var d=DianInvoiceDraftGenerator.parse(xml);var root=d.getDocumentElement();
@@ -25,7 +32,9 @@ public final class ApplicationResponseVerifier {
             var signatures=d.getElementsByTagNameNS(XMLSignature.XMLNS,"Signature");require(signatures.getLength()==1);var signature=(Element)signatures.item(0);
             var certificates=one(signature,XMLSignature.XMLNS,"KeyInfo").getElementsByTagNameNS(XMLSignature.XMLNS,"X509Certificate");require(certificates.getLength()>0&&certificates.getLength()<=8);
             byte[] bytes=Base64.getMimeDecoder().decode(certificates.item(0).getTextContent());require(bytes.length<=16_384);
-            var cert=(X509Certificate)CertificateFactory.getInstance("X.509").generateCertificate(new java.io.ByteArrayInputStream(bytes));cert.checkValidity(Date.from(at));
+            var cert=(X509Certificate)CertificateFactory.getInstance("X.509").generateCertificate(new java.io.ByteArrayInputStream(bytes));
+            String hash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded()));
+            if(!allowExpiredPinned||!trustedFingerprints.contains(hash))cert.checkValidity(Date.from(at));
             require(cert.getPublicKey() instanceof java.security.interfaces.RSAPublicKey rsa&&rsa.getModulus().bitLength()>=2048);
             boolean[] usage=cert.getKeyUsage();require(usage==null||usage[0]||(usage.length>1&&usage[1]));
             var context=new DOMValidateContext(cert.getPublicKey(),signature);context.setProperty("org.jcp.xml.dsig.secureValidation",true);
@@ -40,7 +49,7 @@ public final class ApplicationResponseVerifier {
                 if(r.getURI().isEmpty()){coversDocument=true;require(transforms.equals(List.of(Transform.ENVELOPED,CanonicalizationMethod.INCLUSIVE))||transforms.equals(List.of(Transform.ENVELOPED,CanonicalizationMethod.EXCLUSIVE))||transforms.equals(List.of(Transform.ENVELOPED)));}
                 else require(r.getURI().startsWith("#")&&transforms.size()<=1&&transforms.stream().allMatch(t->Set.of(CanonicalizationMethod.EXCLUSIVE,CanonicalizationMethod.INCLUSIVE).contains(t)));
             }
-            require(coversDocument&&parsed.validate(context));String hash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded()));
+            require(coversDocument&&parsed.validate(context));
             boolean trusted=trustedFingerprints.contains(hash);List<String> issues=new ArrayList<>();if(!correlated)issues.add("La respuesta corresponde a otro documento.");if(!trusted)issues.add("Certificado sin huella DIAN confiable configurada; no acredita identidad oficial.");
             return new Result(true,correlated,trusted,hash,code,issues);
         }catch(Exception e){return new Result(false,false,false,null,null,List.of("ApplicationResponse ausente, alterado, vencido o incompatible con el perfil de firma admitido."));}

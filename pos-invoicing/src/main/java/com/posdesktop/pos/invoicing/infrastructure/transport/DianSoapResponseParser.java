@@ -12,9 +12,13 @@ public final class DianSoapResponseParser {
     public enum State{RECEIVED,PENDING,ACCEPTED,REJECTED,UNKNOWN,FAULT}
     public record Reply(State state,String trackId,String code,String message,List<String> errors,String applicationResponse){public Reply{errors=List.copyOf(errors);}}
     public Reply upload(String xml){
+        return upload(xml,"SendTestSetAsync");
+    }
+    public Reply upload(String xml,String method){
+        if(!Set.of("SendTestSetAsync","SendBillAsync").contains(method))throw new IllegalArgumentException("Método de recepción no admitido.");
         try{
             Element body=body(xml);var fault=fault(body);if(fault!=null)return fault;
-            Element result=DianDocumentIdentity.child(DianDocumentIdentity.child(body,WCF,"SendTestSetAsyncResponse"),WCF,"SendTestSetAsyncResult");
+            Element result=DianDocumentIdentity.child(DianDocumentIdentity.child(body,WCF,method+"Response"),WCF,method+"Result");
             String track=text(result,UPLOAD,"ZipKey");var errors=errors(result,"ErrorMessageList");
             if(track!=null&&!track.isBlank()){
                 if(track.length()>200||!track.matches("[A-Za-z0-9_-]+"))return unknown();
@@ -24,19 +28,39 @@ public final class DianSoapResponseParser {
             return new Reply(State.UNKNOWN,null,null,"No se recibio un TrackId verificable.",errors,null);
         }catch(Exception e){return unknown();}
     }
+    public boolean invalidSecurityFault(String xml) {
+        try {
+            var fault = DianDocumentIdentity.child(body(xml), SOAP, "Fault");
+            var code = DianDocumentIdentity.child(fault, SOAP, "Code");
+            var subcode = DianDocumentIdentity.child(code, SOAP, "Subcode");
+            var value = DianDocumentIdentity.child(subcode, SOAP, "Value");
+            String[] name = value.getTextContent().strip().split(":", 2);
+            return name.length == 2 && "InvalidSecurity".equals(name[1])
+                    && "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
+                            .equals(value.lookupNamespaceURI(name[0]));
+        } catch (Exception invalidXml) {
+            return false;
+        }
+    }
     public Reply status(String xml,String method,String expectedKey,String expectedFile){
-        if(!Set.of("GetStatusZip","GetStatus").contains(method))throw new IllegalArgumentException("Metodo no soportado.");
+        if(!Set.of("GetStatusZip","GetStatus","SendBillSync").contains(method))throw new IllegalArgumentException("Metodo no soportado.");
         try{
             Element body=body(xml);var fault=fault(body);if(fault!=null)return fault;
             Element result=DianDocumentIdentity.child(DianDocumentIdentity.child(body,WCF,method+"Response"),WCF,method+"Result");
             List<Element> replies=new ArrayList<>();
-            if("GetStatus".equals(method))replies.add(result);
+            if(!"GetStatusZip".equals(method))replies.add(result);
             else for(Node n=result.getFirstChild();n!=null;n=n.getNextSibling())if(n instanceof Element e&&RESPONSE.equals(e.getNamespaceURI())&&"DianResponse".equals(e.getLocalName()))replies.add(e);
             if(replies.isEmpty()||replies.size()>50)return unknown();
             var matched=replies.stream().filter(e->expectedKey.equals(text(e,RESPONSE,"XmlDocumentKey"))).toList();
             if(matched.size()>1)return unknown();
             if(matched.isEmpty()){
-                if(replies.size()==1&&Set.of("66","90","98").contains(Objects.toString(text(replies.getFirst(),RESPONSE,"StatusCode"),"")))return new Reply(State.PENDING,null,text(replies.getFirst(),RESPONSE,"StatusCode"),"El documento aun no tiene un resultado final.",errors(replies.getFirst(),"ErrorMessage"),null);
+                if(replies.size()==1){
+                    var first=replies.getFirst();
+                    String firstCode=Objects.toString(text(first,RESPONSE,"StatusCode"),"");
+                    String firstDesc=Objects.toString(text(first,RESPONSE,"StatusDescription"),"").toLowerCase(Locale.ROOT);
+                    if(Set.of("66","90","98").contains(firstCode)||(Set.of("","0").contains(firstCode)&&firstDesc.contains("en proceso de validaci")))
+                        return new Reply(State.PENDING,null,firstCode.isEmpty()?null:firstCode,"El documento aun no tiene un resultado final.",errors(first,"ErrorMessage"),null);
+                }
                 return unknown();
             }
             var r=matched.getFirst();String file=text(r,RESPONSE,"XmlFileName");
@@ -44,7 +68,8 @@ public final class DianSoapResponseParser {
             String valid=text(r,RESPONSE,"IsValid"),code=text(r,RESPONSE,"StatusCode");var errors=errors(r,"ErrorMessage");
             String description=text(r,RESPONSE,"StatusDescription"),message=text(r,RESPONSE,"StatusMessage");
             String application=decode(text(r,RESPONSE,"XmlBase64Bytes"));if(application==null)application=decode(text(r,RESPONSE,"XmlBytes"));
-            State state=("true".equals(valid)||"1".equals(valid))&&"00".equals(code)&&errors.isEmpty()?State.ACCEPTED
+            boolean onlyNotifications=errors.stream().allMatch(e->e.contains("Notificación:")||e.contains("Notificacion:"));
+            State state=("true".equals(valid)||"1".equals(valid))&&"00".equals(code)&&onlyNotifications?State.ACCEPTED
                     :("false".equals(valid)||"0".equals(valid))&&"99".equals(code)?State.REJECTED
                     :Set.of("66","90","98").contains(Objects.toString(code,""))?State.PENDING:State.UNKNOWN;
             return new Reply(state,null,code,limit(message==null?description==null?"Respuesta recibida sin descripcion.":description:message,2000),errors,application);

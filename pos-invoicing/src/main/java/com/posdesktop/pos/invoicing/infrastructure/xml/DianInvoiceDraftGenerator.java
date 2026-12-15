@@ -67,6 +67,7 @@ public final class DianInvoiceDraftGenerator {
             uuid.setAttribute("schemeID", profile.environment().code()); uuid.setAttribute("schemeName", "CUFE-SHA384");
             root.insertBefore(uuid, child(root, CBC, "IssueDate"));
             root.insertBefore(element(doc, "cbc:InvoiceTypeCode", "01"), child(root, CBC, "Note"));
+            child(root, CBC, "Note").setTextContent("Factura electrónica de venta");
             decorateParty(child(root, CAC, "AccountingSupplierParty"), invoice.issuer(), profile.issuerOrganization(), numbering.prefix());
             decorateParty(child(root, CAC, "AccountingCustomerParty"), invoice.customer(), profile.customerOrganization(), null);
             var schemes = doc.getElementsByTagNameNS(CAC, "TaxScheme");
