@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.posdesktop.pos.integration.PosApiClient;
 import com.sun.net.httpserver.HttpServer;
 import java.awt.image.BufferedImage;
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
@@ -20,6 +21,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.imageio.ImageIO;
 import javafx.application.Platform;
+import java.util.List;
+import java.math.BigDecimal;
 import javafx.event.Event;
 import javafx.scene.Node;
 import javafx.scene.Scene;
@@ -39,6 +42,24 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 class ElectronicInvoicesViewTest {
+    @Test void cashierTaxEditorIsKeyboardAccessibleAndTableOnlyShowsTaxControlsInElectronicMode()throws Exception{
+        fx(()->{
+            var app=new PosDesktopFxApplication();Field mode=PosDesktopFxApplication.class.getDeclaredField("electronicInvoicingEnabled");mode.setAccessible(true);var enabled=(javafx.beans.property.BooleanProperty)mode.get(app);
+            TextField price=new TextField();Method factory=PosDesktopFxApplication.class.getDeclaredMethod("createSalesDraftTable",TextField.class);factory.setAccessible(true);
+            var table=(javafx.scene.control.TableView<?>)factory.invoke(app,price);var taxColumn=table.getColumns().stream().filter(c->c.getText().contains("F4")).findFirst().orElseThrow();assertFalse(taxColumn.isVisible());enabled.set(true);assertTrue(taxColumn.isVisible());
+            var root=new VBox(12,price,table);var stage=new javafx.stage.Stage();var scene=new Scene(root,760,500);scene.getStylesheets().add(PosDesktopFxApplication.class.getResource("/com/posdesktop/pos/mockfx/mock-theme.css").toExternalForm());stage.setScene(scene);stage.show();
+            var automationError=new AtomicReference<Throwable>();
+            Platform.runLater(()->{try{
+                var window=javafx.stage.Window.getWindows().stream().filter(w->w!=stage&&w.getScene()!=null&&w.getScene().getRoot().lookup("#sale-tax-dialog")!=null).findFirst().orElseThrow();
+                var pane=(javafx.scene.control.DialogPane)window.getScene().getRoot().lookup("#sale-tax-dialog");
+                var treatment=(javafx.scene.control.ComboBox<?>)pane.lookup("#sale-tax-treatment");treatment.getSelectionModel().select(1);
+                snapshot(pane,"cashier-tax-editor",520,540);
+                var save=pane.getButtonTypes().stream().filter(b->b.getButtonData()==javafx.scene.control.ButtonBar.ButtonData.OK_DONE).findFirst().orElseThrow();((Button)pane.lookupButton(save)).fire();
+            }catch(Throwable error){automationError.set(error);javafx.stage.Window.getWindows().stream().filter(w->w!=stage).toList().forEach(javafx.stage.Window::hide);}});
+            try{var result=com.posdesktop.pos.fiscal.SaleTaxEditor.show(stage,List.of());if(automationError.get()!=null)throw new AssertionError(automationError.get());assertTrue(result.isPresent());assertEquals(new BigDecimal("19"),result.get().getFirst().percent());}
+            finally{stage.close();}return null;
+        });
+    }
     @BeforeAll
     static void iniciarJavaFx() throws Exception {
         CountDownLatch listo = new CountDownLatch(1);
@@ -782,6 +803,365 @@ class ElectronicInvoicesViewTest {
     }
 
     private static Label label(VBox root, String selector) { return (Label) root.lookup(selector); }
+    @Test
+    void configuracionFiscalSeparaAmbientesLimpiaSecretosYNoDesborda() throws Exception {
+        AtomicReference<String> savedProvider=new AtomicReference<>();
+        AtomicReference<Boolean> fail=new AtomicReference<>(false);
+        HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/facturacion/",exchange->{String path=exchange.getRequestURI().getPath();String body;
+            if(path.equals("/facturacion/proveedor")) {
+                if("PUT".equals(exchange.getRequestMethod()))savedProvider.set(new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8));
+                body="{\"success\":true,\"data\":{\"provider\":\"DATAICO\",\"version\":0,\"directEmissionEnabled\":false}}";
+            } else {
+                String env=path.endsWith("PRODUCCION")?"PRODUCCION":"PRUEBAS";
+                body="{\"success\":true,\"data\":{\"environment\":\""+env+"\",\"version\":0,\"configuration\":null,\"technicalKeyConfigured\":false,\"softwarePinConfigured\":false,\"certificateConfigured\":false}}";
+            }
+            if(fail.get())body="{\"success\":false,\"message\":\"Error de prueba\"}";
+            try(exchange){byte[] bytes=body.getBytes(StandardCharsets.UTF_8);exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(fail.get()?500:200,bytes.length);exchange.getResponseBody().write(bytes);}
+        });server.start();
+        try {
+            VBox root=fx(()->{
+                var pane=new com.posdesktop.pos.fiscal.FiscalSettingsPane(new PosApiClient("http://127.0.0.1:"+server.getAddress().getPort()));
+                VBox view=new VBox(pane);Scene scene=new Scene(view,1150,800);scene.getStylesheets().add(PosDesktopFxApplication.class.getResource("/com/posdesktop/pos/mockfx/mock-theme.css").toExternalForm());view.resize(1150,800);view.applyCss();view.layout();return view;
+            });
+            waitUntil(()->!((Button)root.lookup("#dian-settings-save")).isDisabled()&&!((Button)root.lookup("#fiscal-provider-save")).isDisabled());
+            fx(()->{
+                ((TextField)root.lookup("#dian-nit")).setText("860324218");((PasswordField)root.lookup("#dian-software-pin")).setText("PIN-LOCAL-PRUEBA");
+                ((javafx.scene.control.ComboBox<?>)root.lookup("#fiscal-provider")).getSelectionModel().selectLast();((Button)root.lookup("#fiscal-provider-save")).fire();
+                snapshot(root,"fiscal-settings-wide",1150,1800);snapshot(root,"fiscal-settings-narrow",740,2400);
+                for(Node node:root.lookupAll(".fiscal-flow")) {FlowPane row=(FlowPane)node;for(Node child:row.getChildren())assertTrue(child.getBoundsInParent().getMaxX()<=row.getWidth()+1,"Los campos fiscales deben envolver a la siguiente fila.");}
+                return null;
+            });
+            waitUntil(()->savedProvider.get()!=null);assertTrue(savedProvider.get().contains("DIAN_DIRECT"));
+            fx(()->{((javafx.scene.control.ComboBox<?>)root.lookup("#dian-settings-environment")).getSelectionModel().selectLast();return null;});
+            waitUntil(()->((Label)root.lookup("#dian-settings-status")).getText().contains("PRODUCCION cargada"));
+            fx(()->{assertEquals("",((TextField)root.lookup("#dian-nit")).getText());assertEquals("",((PasswordField)root.lookup("#dian-software-pin")).getText());return null;});
+            fail.set(true);fx(()->{((Button)root.lookup("#dian-settings-reload")).fire();return null;});
+            waitUntil(()->((Label)root.lookup("#dian-settings-status")).getText().contains("No se pudo confirmar"));
+            assertTrue(fx(()->((Button)root.lookup("#dian-settings-save")).isDisabled()));
+        } finally {server.stop(0);}
+    }
+
+    @Test
+    void configuracionDianMuestraElGuardadoConservaLosDatosYRecargaElAmbiente() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper()
+                .registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule());
+        var address = new PosApiClient.DianAddress("Calle de prueba", "05001", "Medellín", "05", "Antioquia", "CO");
+        var issuer = new PosApiClient.DianParty("31", "860324218", "1", "Emisor de prueba",
+                "R-99-PN", "01", "IVA", address);
+        var numbering = new PosApiClient.DianNumbering("TEST", "123456", LocalDate.of(2026, 1, 1),
+                LocalDate.of(2026, 12, 31), 1, 100);
+        var config = new PosApiClient.DianConfiguration("POS", java.util.UUID.randomUUID().toString(), null,
+                "860324218", "1", issuer, "1", numbering, 1);
+        var saved = new AtomicReference<>(new PosApiClient.DianSettingsResponse("PRODUCCION", 1, config,
+                true, true, true));
+        var rejected = new java.util.concurrent.atomic.AtomicBoolean(true);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/facturacion/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            Object data = java.util.Map.of();
+            int httpStatus = 200;
+            if (path.equals("/facturacion/dian/configuracion/PRODUCCION")) {
+                if ("PUT".equals(exchange.getRequestMethod())) {
+                    var request = mapper.readValue(exchange.getRequestBody(), PosApiClient.SaveDianSettings.class);
+                    if (rejected.get()) {
+                        httpStatus = 400;
+                    } else {
+                        saved.set(new PosApiClient.DianSettingsResponse("PRODUCCION", 2, request.configuration(),
+                                true, true, true));
+                    }
+                }
+                data = saved.get();
+            } else if (path.equals("/facturacion/proveedor")) {
+                data = new PosApiClient.FiscalProviderResponse("DATAICO", 0, false);
+            } else if (path.equals("/facturacion/flujo/configuracion")) {
+                data = new PosApiClient.WorkflowSettings(new PosApiClient.WorkflowConfiguration(
+                        false, "PRUEBAS", "MM80", false), 0);
+            } else {
+                httpStatus = 404;
+            }
+            var response = httpStatus == 200 ? java.util.Map.of("success", true, "data", data)
+                    : java.util.Map.of("success", false, "message", "El servidor rechazó el guardado");
+            try (exchange) {
+                var bytes = mapper.writeValueAsBytes(response);
+                exchange.sendResponseHeaders(httpStatus, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        server.start();
+        try {
+            var api = new PosApiClient("http://127.0.0.1:" + server.getAddress().getPort());
+            var environment = new AtomicReference<>("PRODUCCION");
+            Callable<VBox> open = () -> new com.posdesktop.pos.fiscal.FiscalSettingsPane(
+                    api, environment.get(), environment::set);
+            VBox form = fx(open);
+            waitUntil(() -> !((Button)form.lookup("#dian-settings-save")).isDisabled());
+            fx(() -> {
+                ((TextField)form.lookup("#dian-name")).setText("Emisor corregido");
+                ((PasswordField)form.lookup("#dian-software-pin")).setText("PIN-TEST");
+                ((Button)form.lookup("#dian-settings-save")).fire();
+                return null;
+            });
+            waitUntil(() -> label(form, "#dian-settings-save-status").getText().contains("rechazó"));
+            rejected.set(false);
+            fx(() -> {
+                assertEquals("Emisor corregido", ((TextField)form.lookup("#dian-name")).getText());
+                assertEquals("PIN-TEST", ((PasswordField)form.lookup("#dian-software-pin")).getText());
+                ((Button)form.lookup("#dian-settings-save")).fire();
+                return null;
+            });
+            waitUntil(() -> label(form, "#dian-settings-save-status").getText().contains("PRODUCCION guardada"));
+            VBox reopened = fx(open);
+            waitUntil(() -> !((Button)reopened.lookup("#dian-settings-save")).isDisabled());
+            fx(() -> {
+                assertEquals("Emisor corregido", ((TextField)reopened.lookup("#dian-name")).getText());
+                assertEquals("", ((PasswordField)reopened.lookup("#dian-software-pin")).getText());
+                assertEquals("05001", saved.get().configuration().issuer().address().cityCode());
+                return null;
+            });
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void documentosFiscalesDistinguenBorradorDeIntentoYRespetanPermisoDeEdicion() throws Exception {
+        HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/facturacion/documentos",exchange->{String body="""
+            {"success":true,"data":[
+              {"id":"1","saleId":"s1","customerId":"c1","provider":"DATAICO","purpose":"ENVIO","environment":"PRUEBAS","number":"TEST1","customer":"Cliente de prueba","total":100,"state":"INCIERTO","createdAt":"2026-10-30T10:00:00"},
+              {"id":"2","saleId":"s2","customerId":"c2","provider":"DIAN_DIRECT","purpose":"BORRADOR","environment":"PRUEBAS","number":"TEST2","customer":"Cliente de prueba","total":100,"state":"BORRADOR_SIN_FIRMA","createdAt":"2026-10-30T10:00:00"}
+            ]}
+            """;try(exchange){byte[] bytes=body.getBytes(StandardCharsets.UTF_8);exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(200,bytes.length);exchange.getResponseBody().write(bytes);}});server.start();
+        try {
+            VBox root=fx(()->{var pane=new com.posdesktop.pos.fiscal.FiscalDocumentsPane(new PosApiClient("http://127.0.0.1:"+server.getAddress().getPort()),true);VBox view=new VBox(pane);Scene scene=new Scene(view,1150,740);scene.getStylesheets().add(PosDesktopFxApplication.class.getResource("/com/posdesktop/pos/mockfx/mock-theme.css").toExternalForm());return view;});
+            waitUntil(()->!((Button)root.lookup("#fiscal-documents-reload")).isDisabled());
+            fx(()->{
+                var table=(javafx.scene.control.TableView<?>)root.lookup("#fiscal-documents-table");assertEquals(2,table.getItems().size());
+                table.getSelectionModel().selectFirst();assertFalse(((Button)root.lookup("#fiscal-attempt-consult")).isDisabled());assertTrue(((Button)root.lookup("#fiscal-attempt-retry")).isDisabled());
+                table.getSelectionModel().selectLast();assertTrue(((Button)root.lookup("#fiscal-attempt-consult")).isDisabled());assertTrue(((Button)root.lookup("#fiscal-attempt-retry")).isDisabled());
+                snapshot(root,"fiscal-documents-wide",1150,740);return null;
+            });
+        }finally{server.stop(0);}
+    }
+    @Test
+    void evidenciaPermiteFirmaDePruebaYVerificacionSinEnviarFactura()throws Exception {
+        var signed=new java.util.concurrent.atomic.AtomicBoolean();var verified=new java.util.concurrent.atomic.AtomicBoolean();
+        var releaseSignature = new CountDownLatch(1);
+        var unexpected=new java.util.concurrent.atomic.AtomicInteger();
+        HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        String summary="\"id\":\"local-1\",\"saleId\":\"sale\",\"customerId\":\"customer\",\"provider\":\"DIAN_DIRECT\",\"purpose\":\"BORRADOR\",\"environment\":\"PRUEBAS\",\"number\":\"PRUEBA1\",\"customer\":\"Cliente de prueba\",\"total\":100,\"createdAt\":\"2026-10-30T10:00:00\"";
+        server.createContext("/",exchange->{String path=exchange.getRequestURI().getPath(),body;
+            String s="{"+summary+",\"state\":\""+(signed.get()?"FIRMADO_LOCAL":"BORRADOR_SIN_FIRMA")+"\"}";
+            if(path.equals("/facturacion/documentos"))body="{\"success\":true,\"data\":["+s+"]}";
+            else if(path.equals("/facturacion/documentos/local-1"))body="{\"success\":true,\"data\":{\"summary\":"+s+",\"format\":\""+(signed.get()?"DIAN_SIGNED_LOCAL_V1":"DIAN_INVOICE_V1")+"\",\"snapshot\":\"{}\",\"xml\":\"<Invoice/>\",\"hash\":\"huella-local\",\"events\":[]}}";
+            else if(path.equals("/facturacion/documentos/local-1/firma-local")&&"POST".equals(exchange.getRequestMethod())){
+                signed.set(true);
+                try {
+                    if (!releaseSignature.await(10, TimeUnit.SECONDS)) throw new IOException("No se liberó la respuesta de firma de prueba.");
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(error);
+                }
+                body="{\"success\":true,\"data\":{\"id\":\"local-1\",\"number\":\"PRUEBA1\",\"state\":\"FIRMADO_LOCAL\",\"signatureValid\":true,\"trustVerified\":false,\"readyToTransmit\":false}}";
+            }
+            else if(path.endsWith("/firma-local/validacion")){verified.set(true);body="{\"success\":true,\"data\":{\"valid\":true,\"trustVerified\":false,\"readyToTransmit\":false,\"issues\":[]}}";}
+            else{unexpected.incrementAndGet();body="{\"success\":false}";}
+            try(exchange){byte[] bytes=body.getBytes(StandardCharsets.UTF_8);exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(200,bytes.length);exchange.getResponseBody().write(bytes);}
+        });server.start();
+        try {
+            VBox root=fx(()->{VBox view=new VBox(new com.posdesktop.pos.fiscal.FiscalDocumentsPane(new PosApiClient("http://127.0.0.1:"+server.getAddress().getPort()),true));new Scene(view,1150,740);return view;});
+            waitUntil(()->!((Button)root.lookup("#fiscal-documents-reload")).isDisabled());
+            fx(()->{((javafx.scene.control.TableView<?>)root.lookup("#fiscal-documents-table")).getSelectionModel().selectFirst();((Button)root.lookup("#fiscal-document-view")).fire();return null;});
+            waitUntil(()->javafx.stage.Window.getWindows().stream().anyMatch(w->w.getScene().lookup("#fiscal-sign-local")!=null));
+            fx(()->{var window=javafx.stage.Window.getWindows().stream().filter(w->w.getScene().lookup("#fiscal-sign-local")!=null).findFirst().orElseThrow();
+                Button sign=(Button)window.getScene().lookup("#fiscal-sign-local");assertTrue(sign.isVisible());assertFalse(window.getScene().lookup("#fiscal-verify-local").isVisible());
+                snapshot((VBox)((javafx.scene.control.ScrollPane)window.getScene().getRoot()).getContent(),"fiscal-evidence-sign",900,680);sign.fire();return null;});
+            // El servidor ya firmó, pero su respuesta aún no ha actualizado la interfaz.
+            waitUntil(signed::get);
+            fx(() -> {
+                var table = (javafx.scene.control.TableView<?>) root.lookup("#fiscal-documents-table");
+                var document = (PosApiClient.FiscalDocumentSummary) table.getItems().getFirst();
+                assertEquals("BORRADOR_SIN_FIRMA", document.state());
+                assertFalse(((Button) root.lookup("#fiscal-documents-reload")).isDisabled());
+                return null;
+            });
+            releaseSignature.countDown();
+            // Esperar el resultado visible de la recarga, no solo la bandera del servidor.
+            waitUntil(() -> {
+                var table = (javafx.scene.control.TableView<?>) root.lookup("#fiscal-documents-table");
+                return !((Button) root.lookup("#fiscal-documents-reload")).isDisabled()
+                        && table.getItems().size() == 1
+                        && "FIRMADO_LOCAL".equals(((PosApiClient.FiscalDocumentSummary) table.getItems().getFirst()).state());
+            });
+            fx(()->{javafx.stage.Window.getWindows().stream().filter(w->w instanceof javafx.stage.Stage).toList().forEach(w->((javafx.stage.Stage)w).close());
+                ((javafx.scene.control.TableView<?>)root.lookup("#fiscal-documents-table")).getSelectionModel().selectFirst();((Button)root.lookup("#fiscal-document-view")).fire();return null;});
+            waitUntil(()->javafx.stage.Window.getWindows().stream().anyMatch(w->{var v=w.getScene().lookup("#fiscal-verify-local");return v!=null&&v.isVisible();}));
+            fx(()->{var window=javafx.stage.Window.getWindows().stream().filter(w->w.getScene().lookup("#fiscal-verify-local")!=null).findFirst().orElseThrow();assertFalse(window.getScene().lookup("#fiscal-sign-local").isVisible());((Button)window.getScene().lookup("#fiscal-verify-local")).fire();return null;});
+            waitUntil(() -> verified.get() && javafx.stage.Window.getWindows().stream().anyMatch(w -> {
+                var button = w.getScene().lookup("#fiscal-verify-local");
+                return button != null && button.isVisible() && !button.isDisabled();
+            }));
+            assertEquals(0,unexpected.get());
+        }finally{releaseSignature.countDown();fx(()->{javafx.stage.Window.getWindows().stream().filter(w->w instanceof javafx.stage.Stage).toList().forEach(w->((javafx.stage.Stage)w).close());return null;});server.stop(0);}
+    }
+    @Test void devolucionSeOperaConTecladoNumericoRevisaAntesDeGuardarYNoEnviaAutomaticamente()throws Exception {
+        try(var fixture=new AdjustmentUiFixture()){
+            VBox root=adjustmentView(fixture);
+            fx(()->{var field=(TextField)root.lookup("#adjustment-search");field.setText("FE123");field.fireEvent(new javafx.event.ActionEvent());return null;});
+            waitUntil(()->((Label)root.lookup("#adjustment-source")).getText().contains("FE123"));
+            fx(()->{assertTrue(((Button)root.lookup("#adjustment-save")).isDisabled());var operation=root.lookup("#adjustment-kind");
+                press(operation,KeyCode.NUMPAD3);assertTrue(((javafx.scene.control.TableView<?>)root.lookup("#adjustment-lines")).getColumns().getLast().isVisible());
+                press(operation,KeyCode.NUMPAD1);press(operation,KeyCode.ENTER);var table=(javafx.scene.control.TableView<?>)root.lookup("#adjustment-lines");assertEquals(0,table.getSelectionModel().getSelectedIndex());press(table,KeyCode.ADD);root.applyCss();root.layout();press(table,KeyCode.ENTER);return null;});
+            waitUntil(()->root.lookup("#adjustment-decimal-editor")!=null);
+            fx(()->{var editor=(TextField)root.lookup("#adjustment-decimal-editor");editor.setText("1,5");press(editor,KeyCode.ENTER);return null;});
+            fx(()->{press(root.lookup("#adjustment-observation"),KeyCode.ENTER);return null;});
+            waitUntil(()->!((Button)root.lookup("#adjustment-save")).isDisabled());assertEquals(1,fixture.reviews.get());assertEquals(0,fixture.saves.get());assertTrue(fixture.request.get().contains("\"quantity\":1.5"));
+            fx(()->{assertTrue(((Label)root.lookup("#adjustment-totals")).getText().contains("NC1"));snapshot(root,"adjustments-wide",1150,1150);snapshot(root,"adjustments-narrow",760,1320);press(root.lookup("#adjustment-save"),KeyCode.ENTER);return null;});
+            waitUntil(()->fixture.saves.get()==1&&((javafx.scene.control.TableView<?>)root.lookup("#adjustment-history")).getItems().size()==1&&!((Button)root.lookup("#adjustment-review")).isDisabled());
+            assertEquals(0,fixture.unexpected.get());
+            fx(()->{assertTrue(((Button)root.lookup("#adjustment-save")).isDisabled());assertFalse(((Button)root.lookup("#adjustment-send")).isDisabled());return null;});
+        }
+    }
+    @Test void anulacionRequiereConfirmacionExplicitaYSeConfirmaConFlechasYEnter()throws Exception {
+        try(var fixture=new AdjustmentUiFixture()){
+            VBox root=adjustmentView(fixture);fx(()->{var field=(TextField)root.lookup("#adjustment-search");field.setText("FE123");field.fireEvent(new javafx.event.ActionEvent());return null;});
+            waitUntil(()->((Label)root.lookup("#adjustment-source")).getText().contains("FE123"));
+            fx(()->{press(root.lookup("#adjustment-kind"),KeyCode.NUMPAD2);assertFalse(((javafx.scene.control.TableView<?>)root.lookup("#adjustment-lines")).isEditable());press(root.lookup("#adjustments-pane"),KeyCode.F6);return null;});
+            waitUntil(()->!((Button)root.lookup("#adjustment-save")).isDisabled());
+            fx(()->{press(root.lookup("#adjustments-pane"),KeyCode.F8);return null;});
+            waitUntil(()->javafx.stage.Window.getWindows().stream().anyMatch(w->w.getScene().getRoot() instanceof javafx.scene.control.DialogPane));assertEquals(0,fixture.saves.get());
+            fx(()->{var w=javafx.stage.Window.getWindows().stream().filter(v->v.getScene().getRoot() instanceof javafx.scene.control.DialogPane).findFirst().orElseThrow();press(w.getScene().getRoot(),KeyCode.ENTER);return null;});
+            assertEquals(0,fixture.saves.get());
+            fx(()->{press(root.lookup("#adjustments-pane"),KeyCode.F8);return null;});
+            waitUntil(()->javafx.stage.Window.getWindows().stream().anyMatch(w->w.getScene().getRoot() instanceof javafx.scene.control.DialogPane));
+            fx(()->{var w=javafx.stage.Window.getWindows().stream().filter(v->v.getScene().getRoot() instanceof javafx.scene.control.DialogPane).findFirst().orElseThrow();press(w.getScene().getRoot(),KeyCode.RIGHT);press(w.getScene().getRoot(),KeyCode.ENTER);return null;});
+            waitUntil(()->fixture.saves.get()>0);assertEquals(1,fixture.saves.get());assertEquals(0,fixture.unexpected.get());
+        }finally{fx(()->{javafx.stage.Window.getWindows().stream().filter(w->w instanceof javafx.stage.Stage).toList().forEach(w->((javafx.stage.Stage)w).close());return null;});}
+    }
+    private static VBox adjustmentView(AdjustmentUiFixture fixture)throws Exception{return fx(()->{VBox root=new VBox(new com.posdesktop.pos.fiscal.AdjustmentsPane(new PosApiClient(fixture.url()),true,true));var scene=new Scene(root,1150,1000);scene.getStylesheets().add(PosDesktopFxApplication.class.getResource("/com/posdesktop/pos/mockfx/mock-theme.css").toExternalForm());root.applyCss();root.layout();return root;});}
+    private static void press(Node node,KeyCode key){Event.fireEvent(node,new KeyEvent(KeyEvent.KEY_PRESSED,"","",key,false,false,false,false));}
+    private static void waitUntil(Callable<Boolean> condition) throws Exception {for(int i=0;i<150;i++){if(fx(condition))return;Thread.sleep(30);}fail("La vista fiscal no terminó de actualizarse.");}
+    @Test
+    void borradorDianUsaValoresFiscalesPorDefectoYGuardaSinPedirEnvio() throws Exception {
+        AtomicReference<String> sent=new AtomicReference<>(),saved=new AtomicReference<>();java.util.concurrent.atomic.AtomicInteger unexpected=new java.util.concurrent.atomic.AtomicInteger();
+        String saleId="11111111-1111-4111-8111-111111111111",customerId="22222222-2222-4222-8222-222222222222";
+        HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/",exchange->{String path=exchange.getRequestURI().getPath(),body;
+            if(path.equals("/facturacion/dian/preparacion/PRUEBAS"))body="{\"success\":true,\"data\":{\"environment\":\"PRUEBAS\",\"configurationVersion\":1,\"prefix\":\"PRUEBA\",\"previewNumber\":1,\"validFrom\":\"2026-01-01\",\"validUntil\":\"2026-12-31\",\"issuerName\":\"EMPRESA FICTICIA\",\"secretsConfigured\":true}}";
+            else if(path.equals("/facturacion/ventas/"+saleId+"/borrador")){sent.set(new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8));body="{\"success\":true,\"data\":{\"id\":\"draft-1\",\"number\":\"PRUEBA1\",\"state\":\"BORRADOR_SIN_FIRMA\",\"xml\":\"<Invoice/>\",\"hash\":\"solo-prueba-ui\",\"readyToTransmit\":false}}";}
+            else {unexpected.incrementAndGet();body="{\"success\":false,\"message\":\"Ruta inesperada\"}";}
+            try(exchange){byte[] bytes=body.getBytes(StandardCharsets.UTF_8);exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(200,bytes.length);exchange.getResponseBody().write(bytes);}});server.start();
+        try{
+            VBox root=fx(()->{var detail=new PosApiClient.DetalleVentaResponse("detail",1,"ARTÍCULO DE PRUEBA",java.math.BigDecimal.ONE,new java.math.BigDecimal("100"),new java.math.BigDecimal("100"),new java.math.BigDecimal("100"));
+                var sale=new PosApiClient.VentaRegistradaResponse(saleId,"VTA-PRUEBA",java.time.LocalDateTime.of(2026,10,30,10,30),new java.math.BigDecimal("100"),new java.math.BigDecimal("100"),new java.math.BigDecimal("100"),java.math.BigDecimal.ZERO,1,java.util.List.of(detail));
+                var pane=new com.posdesktop.pos.fiscal.DianDraftPane(new PosApiClient("http://127.0.0.1:"+server.getAddress().getPort()),sale,customerId,"Cliente de prueba",r->saved.set(r.state()));
+                VBox view=new VBox(pane);Scene scene=new Scene(view,1040,840);scene.getStylesheets().add(PosDesktopFxApplication.class.getResource("/com/posdesktop/pos/mockfx/mock-theme.css").toExternalForm());view.resize(1040,840);view.applyCss();view.layout();return view;});
+            waitUntil(()->!((Button)root.lookup("#dian-draft-generate")).isDisabled());
+            fx(()->{
+                for (String id : new String[]{"#dian-payment-form", "#dian-payment-means", "#dian-line-unit"}) {
+                    ((javafx.scene.control.ComboBox<?>)root.lookup(id)).getSelectionModel().selectFirst();
+                }
+                snapshot(root,"dian-draft-form",1040,900);
+                ((Button)root.lookup("#dian-draft-generate")).fire();
+                return null;
+            });
+            waitUntil(()->saved.get()!=null);
+            assertEquals("BORRADOR_SIN_FIRMA",saved.get());
+            assertTrue(sent.get().contains("\"customerResponsibilities\":\"R-99-PN\""));
+            assertTrue(sent.get().contains("\"customerTaxScheme\":\"ZZ\""));
+            assertTrue(sent.get().contains("EXCLUDED"));
+            assertTrue(sent.get().contains(customerId));
+            assertEquals(0,unexpected.get());
+        }finally{server.stop(0);}
+    }
+    @Test void transporteDianSeOperaConTecladoSinConfundirSimulacionConAceptacionReal()throws Exception{
+        var phase=new java.util.concurrent.atomic.AtomicInteger(-1);var posts=new java.util.concurrent.atomic.AtomicInteger();var failRequest=new java.util.concurrent.atomic.AtomicBoolean();
+        HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        java.util.function.Supplier<String> summary=()->{
+            int p=phase.get();String state=p<=0?"PREPARADO":p==1?"RECIBIDO":p==2?"PENDIENTE":"VALIDADO";
+            return "{\"id\":\"packet-1\",\"documentId\":\"signed-1\",\"mode\":\"SIMULACION\",\"state\":\"SIMULACION_"+state+"\",\"number\":\"PRUEBA1\",\"zipName\":\"z08603242180002600000001.zip\",\"trackId\":"+(p>0?"\"SIM-1\"":"null")+",\"message\":\"Prueba local sin conexion con DIAN.\",\"canSend\":"+(p==0)+",\"canQuery\":"+(p==1||p==2)+",\"updatedAt\":\"2026-11-19T12:00:00\"}";
+        };
+        server.createContext("/facturacion/dian/transporte",e->{String path=e.getRequestURI().getPath(),body;
+            if("POST".equals(e.getRequestMethod())){posts.incrementAndGet();if(path.endsWith("/documentos/signed-1"))phase.set(0);else phase.incrementAndGet();}
+            if(path.endsWith("/configuracion"))body="{\"mode\":\"SIMULACION\",\"version\":0,\"explanation\":\"Prueba local sin red. No acredita aceptacion DIAN.\"}";
+            else if(path.endsWith("/documentos/signed-1")&&"GET".equals(e.getRequestMethod()))body=phase.get()<0?"[]":"["+summary.get()+"]";
+            else if(path.endsWith("/packet-1"))body="{\"summary\":"+summary.get()+",\"result\":null,\"exchanges\":[]}";
+            else body=summary.get();
+            body=failRequest.get()?"{\"success\":false,\"message\":\"Fallo de prueba\"}":"{\"success\":true,\"data\":"+body+"}";
+            try(e){byte[] bytes=body.getBytes(StandardCharsets.UTF_8);e.sendResponseHeaders(failRequest.get()?500:200,bytes.length);e.getResponseBody().write(bytes);}
+        });server.start();
+        try{
+            VBox root=fx(()->{VBox view=new VBox(new com.posdesktop.pos.fiscal.DianTransportPane(new PosApiClient("http://127.0.0.1:"+server.getAddress().getPort()),"signed-1",true,()->{}));Scene scene=new Scene(view,960,720);scene.getStylesheets().add(PosDesktopFxApplication.class.getResource("/com/posdesktop/pos/mockfx/mock-theme.css").toExternalForm());return view;});
+            waitUntil(()->label(root,"#dian-transport-status").getText().startsWith("Sin paquetes"));assertEquals(0,posts.get());
+            fx(()->{snapshot(root,"dian-transport-empty",960,720);press(root.lookup("#dian-transport-pane"),KeyCode.F6);return null;});
+            waitUntil(()->!((Button)root.lookup("#dian-transport-send")).isDisabled());
+            fx(()->{press(root.lookup("#dian-transport-pane"),KeyCode.F9);return null;});
+            waitUntil(()->!((Button)root.lookup("#dian-transport-query")).isDisabled());assertEquals(2,posts.get());
+            fx(()->{assertTrue(((Button)root.lookup("#dian-transport-send")).isDisabled());snapshot(root,"dian-transport-wide",960,720);snapshot(root,"dian-transport-narrow",640,820);for(Node n:root.lookupAll(".fiscal-flow")){var row=(FlowPane)n;for(Node child:row.getChildren())assertTrue(child.getBoundsInParent().getMaxX()<=row.getWidth()+1);}press(root.lookup("#dian-transport-pane"),KeyCode.F10);return null;});
+            waitUntil(()->label(root,"#dian-transport-status").getText().contains("pendiente"));
+            fx(()->{press(root.lookup("#dian-transport-pane"),KeyCode.F10);return null;});
+            waitUntil(()->label(root,"#dian-transport-status").getText().contains("validado"));
+            fx(()->{assertTrue(label(root,"#dian-transport-status").getText().contains("Simulación local"));assertTrue(((Button)root.lookup("#dian-transport-query")).isDisabled());assertTrue(((Button)root.lookup("#dian-transport-send")).isDisabled());snapshot(root,"dian-transport-simulation-result",960,720);return null;});assertEquals(4,posts.get());
+            failRequest.set(true);fx(()->{((Button)root.lookup("#dian-transport-pane").lookupAll(".ghost-button").stream().filter(n->n instanceof Button b&&"Actualizar".equals(b.getText())).findFirst().orElseThrow()).fire();return null;});
+            waitUntil(()->label(root,"#dian-transport-status").getText().contains("Actualizar para revisar"));
+        }finally{server.stop(0);}
+    }
+    @Test void entregaFiscalPermiteSimularConF9SinEnviarAlAbrirYConservaResultado()throws Exception{
+        var mails=new java.util.concurrent.atomic.AtomicInteger();var request=new AtomicReference<String>();HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/facturacion/entrega",e->{String path=e.getRequestURI().getPath(),body;
+            String mail="{\"id\":\"mail-1\",\"recipient\":\"cliente@example.test\",\"mode\":\"SIMULACION\",\"state\":\"SIMULADO\",\"message\":\"Entrega simulada localmente. No se envio ningun correo.\",\"bundleHash\":\"hash-prueba\",\"createdAt\":\"2026-11-19T12:00:00\"}";
+            if(path.endsWith("/correo")){request.set(new String(e.getRequestBody().readAllBytes(),StandardCharsets.UTF_8));mails.incrementAndGet();body=mail;}
+            else body="{\"recipient\":\"cliente@example.test\",\"mode\":\"SIMULACION\",\"history\":"+(mails.get()>0?"["+mail+"]":"[]")+",\"responses\":[]}";
+            try(e){byte[] bytes=("{\"success\":true,\"data\":"+body+"}").getBytes(StandardCharsets.UTF_8);e.sendResponseHeaders(200,bytes.length);e.getResponseBody().write(bytes);}
+        });server.start();try{
+            VBox root=fx(()->{VBox view=new VBox(new com.posdesktop.pos.fiscal.FiscalDeliveryPane(new PosApiClient("http://127.0.0.1:"+server.getAddress().getPort()),"document-1","PRUEBA1",true));Scene scene=new Scene(view,1000,740);scene.getStylesheets().add(PosDesktopFxApplication.class.getResource("/com/posdesktop/pos/mockfx/mock-theme.css").toExternalForm());return view;});
+            waitUntil(()->!((Button)root.lookup("#fiscal-delivery-send")).isDisabled());assertEquals(0,mails.get());
+            fx(()->{assertEquals("cliente@example.test",((TextField)root.lookup("#fiscal-delivery-email")).getText());snapshot(root,"fiscal-delivery-wide",1000,740);snapshot(root,"fiscal-delivery-narrow",640,900);for(Node n:root.lookupAll(".fiscal-flow")){var row=(FlowPane)n;for(Node child:row.getChildren())assertTrue(child.getBoundsInParent().getMaxX()<=row.getWidth()+1);}press(root.lookup("#fiscal-delivery-pane"),KeyCode.F9);return null;});
+            waitUntil(()->label(root,"#fiscal-delivery-status").getText().contains("Historial actualizado"));assertEquals(1,mails.get());assertTrue(request.get().contains("cliente@example.test"));assertTrue(request.get().contains("requestId"));
+            fx(()->{assertTrue(((Button)root.lookup("#fiscal-delivery-send")).isDisabled());press(root.lookup("#fiscal-delivery-pane"),KeyCode.F9);return null;});assertEquals(1,mails.get());
+        }finally{server.stop(0);}
+    }
+    @Test void configuracionSmtpCargaSinExponerClaveYEnvuelveCampos()throws Exception{
+        var saved=new AtomicReference<String>();HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);server.createContext("/facturacion/entrega/configuracion",e->{if("PUT".equals(e.getRequestMethod()))saved.set(new String(e.getRequestBody().readAllBytes(),StandardCharsets.UTF_8));String body="{\"success\":true,\"data\":{\"configuration\":{\"mode\":\"SIMULACION\",\"host\":\"smtp.example.test\",\"port\":587,\"security\":\"STARTTLS\",\"username\":\"test-user\",\"from\":\"sender@example.test\",\"senderName\":\"POSDesktop pruebas\",\"responseCertificateFingerprints\":[]},\"version\":1,\"passwordConfigured\":true}}";try(e){byte[] bytes=body.getBytes(StandardCharsets.UTF_8);e.sendResponseHeaders(200,bytes.length);e.getResponseBody().write(bytes);}});server.start();
+        try{VBox root=fx(()->{VBox view=new VBox(new com.posdesktop.pos.fiscal.FiscalDeliverySettingsPane(new PosApiClient("http://127.0.0.1:"+server.getAddress().getPort())));Scene scene=new Scene(view,1000,800);scene.getStylesheets().add(PosDesktopFxApplication.class.getResource("/com/posdesktop/pos/mockfx/mock-theme.css").toExternalForm());return view;});waitUntil(()->!((Button)root.lookup("#delivery-settings-save")).isDisabled());
+            fx(()->{assertEquals("",((PasswordField)root.lookup("#delivery-smtp-password")).getText());snapshot(root,"fiscal-delivery-settings-wide",1000,850);snapshot(root,"fiscal-delivery-settings-narrow",640,1200);for(Node n:root.lookupAll(".fiscal-flow")){var row=(FlowPane)n;for(Node child:row.getChildren())assertTrue(child.getBoundsInParent().getMaxX()<=row.getWidth()+1);}((PasswordField)root.lookup("#delivery-smtp-password")).setText("TEST-ONLY-NEW-PASSWORD");((Button)root.lookup("#delivery-settings-save")).fire();return null;});waitUntil(()->saved.get()!=null&&!((Button)root.lookup("#delivery-settings-save")).isDisabled());assertTrue(saved.get().contains("TEST-ONLY-NEW-PASSWORD"));assertEquals("",fx(()->((PasswordField)root.lookup("#delivery-smtp-password")).getText()));
+        }finally{server.stop(0);}
+    }
+
+    @Test void workflowKeyboardResumesOnlyExplicitlyAndRetainsResult()throws Exception{
+        var posts=new java.util.concurrent.atomic.AtomicInteger();HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/facturacion/flujo",e->{boolean post="POST".equals(e.getRequestMethod());if(post)posts.incrementAndGet();String result="{\"id\":\"flow1\",\"saleId\":\"sale1\",\"kind\":\"VENTA\",\"environment\":\"PRUEBAS\",\"state\":\""+(posts.get()>0?"SIMULACION_COMPLETA":"PENDIENTE")+"\",\"phase\":\"CONSULTAR\",\"message\":\""+(posts.get()>0?"Prueba local completada. Sin aceptacion DIAN.":"Validacion pendiente")+"\",\"paper\":\"MM80\",\"canPrint\":false,\"continueAutomatically\":false,\"updatedAt\":\"2026-12-13T10:00:00\"}";try(e){byte[] bytes=("{\"success\":true,\"data\":"+(post?result:"["+result+"]")+"}").getBytes(StandardCharsets.UTF_8);e.sendResponseHeaders(200,bytes.length);e.getResponseBody().write(bytes);}});server.start();try{
+            VBox root=fx(()->{var view=new VBox(new com.posdesktop.pos.fiscal.FiscalWorkflowPane(new PosApiClient("http://127.0.0.1:"+server.getAddress().getPort()),true));var scene=new Scene(view,1050,650);scene.getStylesheets().add(PosDesktopFxApplication.class.getResource("/com/posdesktop/pos/mockfx/mock-theme.css").toExternalForm());return view;});
+            waitUntil(()->!((Button)root.lookup("#workflow-resume")).isDisabled());assertEquals(0,posts.get());
+            fx(()->{snapshot(root,"fiscal-workflow-wide",1050,650);snapshot(root,"fiscal-workflow-narrow",640,760);press(root.lookup("#fiscal-workflow-pane"),KeyCode.F9);return null;});
+            waitUntil(()->label(root,"#workflow-status").getText().contains("completada"));assertEquals(1,posts.get());
+        }finally{server.stop(0);}
+    }
+    @Test void contingencyQueueAndPaperDialogKeepActionsVisibleAndSupportKeyboard()throws Exception{
+        HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);var posts=new java.util.concurrent.atomic.AtomicInteger();
+        server.createContext("/facturacion/contingencia",e->{if("POST".equals(e.getRequestMethod()))posts.incrementAndGet();String result=e.getRequestURI().getPath().endsWith("/documentos")?"[]":"[{\"id\":\"incident1\",\"environment\":\"PRUEBAS\",\"kind\":\"FACTURADOR\",\"issuerNit\":\"860324218\",\"startedAt\":\"2026-12-13T09:00:00\",\"reference\":\"SOLO TEST\",\"version\":0}]";try(e){byte[] bytes=("{\"success\":true,\"data\":"+result+"}").getBytes(StandardCharsets.UTF_8);e.sendResponseHeaders(200,bytes.length);e.getResponseBody().write(bytes);}});server.start();var stage=fx(()->{var st=new javafx.stage.Stage();var view=new VBox(new com.posdesktop.pos.fiscal.FiscalContingencyPane(new PosApiClient("http://127.0.0.1:"+server.getAddress().getPort()),true,true));var scene=new Scene(view,1050,690);scene.getStylesheets().add(PosDesktopFxApplication.class.getResource("/com/posdesktop/pos/mockfx/mock-theme.css").toExternalForm());st.setScene(scene);st.show();return st;});try{
+            waitUntil(()->!((Button)stage.getScene().lookup("#contingency-paper")).isDisabled()&&label((VBox)stage.getScene().getRoot(),"#contingency-status").getText().startsWith("Activa"));
+            fx(()->{var root=(VBox)stage.getScene().getRoot();snapshot(root,"fiscal-contingency-wide",1050,690);snapshot(root,"fiscal-contingency-narrow",640,800);press(root.lookup("#fiscal-contingency-pane"),KeyCode.F4);return null;});
+            fx(()->{var window=javafx.stage.Window.getWindows().stream().filter(w->w!=stage&&w.getScene()!=null&&w.getScene().getRoot().lookup("#paper-transcription-dialog")!=null).findFirst().orElseThrow();var pane=(javafx.scene.control.DialogPane)window.getScene().getRoot().lookup("#paper-transcription-dialog");pane.applyCss();pane.layout();snapshot(pane,"fiscal-paper-transcription",1020,660);assertTrue(pane.getButtonTypes().stream().filter(b->b.getButtonData()==javafx.scene.control.ButtonBar.ButtonData.OK_DONE).map(pane::lookupButton).allMatch(n->n.getBoundsInParent().getMaxY()<=pane.getHeight()));((Button)pane.lookupButton(javafx.scene.control.ButtonType.CANCEL)).fire();return null;});assertEquals(0,posts.get());
+        }finally{fx(()->{stage.close();return null;});server.stop(0);}
+    }
+
+    @Test void certificateConfigurationShowsPendingStateAndOnlyChecksAfterF9()throws Exception{
+        var validations=new java.util.concurrent.atomic.AtomicInteger();HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/facturacion/certificados",e->{String path=e.getRequestURI().getPath(),data;
+            if(path.endsWith("/validar")){validations.incrementAndGet();data="{\"id\":\"validation1\",\"passed\":false,\"certificateHash\":\"test-hash\",\"issuerNit\":\"860324218\",\"policyVersion\":1,\"checkedAt\":\"2026-12-14T15:00:00Z\",\"authority\":\"SOLO TEST\",\"chain\":[],\"revocationEvidence\":[],\"issues\":[\"Configura la autoridad ECD y su cadena.\"]}";}
+            else if(path.endsWith("/preparacion"))data="{\"environment\":\"PRUEBAS\",\"certificateConfigured\":false,\"mode\":\"SIMULACION\",\"pending\":[\"Certificado PKCS#12 con clave privada.\",\"Autoridad ECD revisada.\"]}";
+            else data="{\"configuration\":null,\"version\":1}";
+            try(e){byte[] bytes=("{\"success\":true,\"data\":"+data+"}").getBytes(StandardCharsets.UTF_8);e.sendResponseHeaders(200,bytes.length);e.getResponseBody().write(bytes);}
+        });server.start();try{
+            VBox root=fx(()->{var view=new VBox(new com.posdesktop.pos.fiscal.FiscalCertificatePane(new PosApiClient("http://127.0.0.1:"+server.getAddress().getPort())));var scene=new Scene(view,1080,1100);scene.getStylesheets().add(PosDesktopFxApplication.class.getResource("/com/posdesktop/pos/mockfx/mock-theme.css").toExternalForm());return view;});
+            waitUntil(()->!((Button)root.lookup("#trust-verify")).isDisabled());assertEquals(0,validations.get());
+            fx(()->{assertTrue(((Button)root.lookup("#trust-save")).isDisabled());snapshot(root,"fiscal-certificate-wide",1080,1120);snapshot(root,"fiscal-certificate-narrow",640,1400);for(Node node:root.lookupAll(".fiscal-flow")){var row=(FlowPane)node;for(var child:row.getChildren())assertTrue(child.getBoundsInParent().getMaxX()<=row.getWidth()+1);}press(root.lookup("#fiscal-certificate-pane"),KeyCode.F9);return null;});
+            waitUntil(()->label(root,"#trust-status").getText().contains("Corrige"));assertEquals(1,validations.get());
+            fx(()->{assertTrue(((javafx.scene.control.TextArea)root.lookup("#trust-report")).getText().contains("NO HABILITADO"));((TextField)root.lookup("#trust-authority")).setText("CAMBIO SIN GUARDAR");assertTrue(((Button)root.lookup("#trust-verify")).isDisabled());assertTrue(((Button)root.lookup("#trust-save")).isDisabled());snapshot(root,"fiscal-certificate-result",1080,1120);return null;});
+        }finally{server.stop(0);}
+    }
     private static Button boton(VBox root) { return (Button) root.lookup(".electronic-invoice-filter-action"); }
 
     private static void esperarConsulta(VBox root) throws Exception {
@@ -798,7 +1178,7 @@ class ElectronicInvoicesViewTest {
         return task.get(15, TimeUnit.SECONDS);
     }
 
-    private static void snapshot(VBox view, String name, double width, double height) throws Exception {
+    private static void snapshot(javafx.scene.layout.Region view, String name, double width, double height) throws Exception {
         view.resize(width, height);
         view.applyCss();
         view.layout();

@@ -96,6 +96,11 @@ public class DataicoInvoiceMapper {
         result.put("quantity", line.cantidad());
         result.put("measuring_unit", line.unidadMedida() == null ? "94" : line.unidadMedida());
         result.put("price", line.precioUnitario());
+        if(line.tributos()!=null && !line.tributos().isEmpty()) {
+            com.posdesktop.pos.invoicing.domain.SaleTaxes.validate(line.tributos());
+            result.put("taxes", line.tributos().stream().filter(t->t.treatment()!=com.posdesktop.pos.invoicing.domain.FiscalInvoice.Treatment.EXCLUDED)
+                    .map(t->Map.of("tax_category",switch(t.schemeId()){case "01"->"IVA";case "03"->"ICA";case "04"->"IMP_CONSUMO";case "35"->"ICUI";default->throw new IllegalArgumentException("Tributo no admitido.");},"tax_rate",t.percent())).toList());
+        }
         return result;
     }
 

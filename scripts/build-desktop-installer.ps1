@@ -17,7 +17,8 @@ $wixDir = Join-Path $toolsDir "wix-$wixVersion"
 $wixZip = Join-Path $toolsDir "wix$wixVersion-binaries.zip"
 $desktopModuleDir = Join-Path $repoRoot "pos-desktop"
 $desktopTargetDir = Join-Path $desktopModuleDir "target"
-$installerRoot = Join-Path $desktopTargetDir "installer"
+$buildId = (Get-Date -Format "yyyyMMdd-HHmmss") + "-" + ([guid]::NewGuid().ToString("N").Substring(0,8))
+$installerRoot = Join-Path $repoRoot "build/windows-installer/$buildId"
 $installerInput = Join-Path $installerRoot "input"
 $installerDist = Join-Path $installerRoot "dist"
 
@@ -57,13 +58,6 @@ function Ensure-Directory {
     param([string]$Path)
     if (-not (Test-Path $Path)) {
         New-Item -ItemType Directory -Path $Path | Out-Null
-    }
-}
-
-function Remove-DirectorySafe {
-    param([string]$Path)
-    if (Test-Path $Path) {
-        Remove-Item -Recurse -Force $Path
     }
 }
 
@@ -214,15 +208,14 @@ Write-Step "Validando WiX para jpackage"
 Ensure-Wix
 
 Write-Step "Preparando directorios de empaquetado"
-Remove-DirectorySafe $installerRoot
 Ensure-Directory $installerInput
 Ensure-Directory $installerDist
 
 Write-Step "Compilando el modulo desktop"
-Invoke-Maven -MavenCmd $mavenCmd -Arguments @("-pl", "pos-desktop", "-am", "clean", "package", "-DskipTests")
+Invoke-Maven -MavenCmd $mavenCmd -Arguments @("-pl", "pos-desktop", "-am", "clean", "install", "-DskipTests")
 
 Write-Step "Copiando dependencias runtime del desktop"
-Invoke-Maven -MavenCmd $mavenCmd -Arguments @("-pl", "pos-desktop", "dependency:copy-dependencies", "-DincludeScope=runtime", "-DoutputDirectory=target/installer/input")
+Invoke-Maven -MavenCmd $mavenCmd -Arguments @("-pl", "pos-desktop", "dependency:copy-dependencies", "-DincludeScope=runtime", "-DoutputDirectory=$installerInput")
 
 $desktopJarName = Get-DesktopJarName
 $desktopJar = Join-Path $desktopTargetDir $desktopJarName
@@ -253,6 +246,7 @@ $jpackageArgs = @(
     "--vendor", "ljca12rca",
     "--description", "POS Desktop UI",
     "--copyright", "Copyright 2026",
+    "--jlink-options", "--strip-native-commands --strip-debug --no-man-pages --no-header-files --bind-services",
     "--java-options", "-Dfile.encoding=UTF-8"
 )
 

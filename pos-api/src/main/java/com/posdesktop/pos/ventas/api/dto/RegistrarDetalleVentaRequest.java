@@ -13,6 +13,10 @@ public record RegistrarDetalleVentaRequest(
         BigDecimal cantidad,
         @NotNull(message = "El valor unitario es obligatorio.")
         @DecimalMin(value = "0.01", message = "El valor unitario debe ser mayor a cero.")
-        BigDecimal valorUnitario
+        BigDecimal valorUnitario,
+        java.util.List<com.posdesktop.pos.invoicing.domain.FiscalInvoice.Tax> tributos
 ) {
+    public RegistrarDetalleVentaRequest(String descripcion, BigDecimal cantidad, BigDecimal valorUnitario) {
+        this(descripcion,cantidad,valorUnitario,null);
+    }
 }

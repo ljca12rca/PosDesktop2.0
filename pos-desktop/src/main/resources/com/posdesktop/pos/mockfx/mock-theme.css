@@ -46,7 +46,8 @@
     -fx-font-size: 15px;
     -fx-font-weight: 700;
     -fx-alignment: center;
-    -fx-padding: 14 22 14 22;
+    -fx-text-alignment: center;
+    -fx-padding: 13 18 13 18;
     -fx-cursor: hand;
 }
 
@@ -120,26 +121,39 @@
     -fx-padding: 6;
 }
 
+.electronic-invoice-toggle .icon-badge {
+    -fx-opacity: 0.72;
+}
+
 .electronic-invoice-toggle:hover {
     -fx-background-color: rgba(255, 255, 255, 0.10);
+}
+
+.electronic-invoice-toggle:hover .icon-badge {
+    -fx-opacity: 0.90;
 }
 
 .electronic-invoice-toggle:selected {
     -fx-background-color: transparent;
     -fx-border-color: transparent;
-    -fx-effect: dropshadow(three-pass-box, rgba(65, 224, 128, 0.88), 20, 0.62, 0, 0);
+    -fx-border-width: 0;
 }
 
 .electronic-invoice-toggle:selected .icon-badge {
-    -fx-effect: dropshadow(three-pass-box, rgba(135, 255, 181, 0.55), 10, 0.44, 0, 0);
+    -fx-opacity: 1.0;
+    -fx-background-color: radial-gradient(center 50% 45%, radius 65%, #fff3c4 0%, #ffbe55 58%, #f28b30 100%);
+    -fx-border-color: rgba(255, 246, 209, 0.95);
+    -fx-border-width: 2;
+    -fx-border-radius: 999;
+    -fx-effect: dropshadow(gaussian, rgba(255, 214, 102, 0.92), 24, 0.62, 0, 0);
 }
 
-.electronic-invoice-toggle:focused {
-    -fx-border-color: transparent;
-}
-
+.electronic-invoice-toggle:focused,
 .electronic-invoice-toggle:selected:focused {
+    -fx-background-color: transparent;
     -fx-border-color: transparent;
+    -fx-focus-color: transparent;
+    -fx-faint-focus-color: transparent;
 }
 
 .electronic-invoices-screen {
@@ -1793,4 +1807,88 @@
 .app-shell .sales-screen .data-table .table-cell {
     -fx-font-size: 14px;
     -fx-padding: 9 10 9 10;
+}
+
+.sidebar-nav-scroll,
+.sidebar-nav-scroll > .viewport,
+.sidebar-nav-scroll > .corner {
+    -fx-background-color: transparent;
+    -fx-background: transparent;
+    -fx-border-color: transparent;
+}
+
+.sidebar-nav-scroll .scroll-bar:vertical {
+    -fx-background-color: transparent;
+    -fx-pref-width: 6;
+    -fx-padding: 4 0 4 2;
+}
+
+.sidebar-nav-scroll .scroll-bar:vertical .track {
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
+}
+
+.sidebar-nav-scroll .scroll-bar:vertical .thumb {
+    -fx-background-color: rgba(255, 255, 255, 0.24);
+    -fx-background-radius: 999;
+}
+
+.sidebar-nav-scroll .scroll-bar:vertical .thumb:hover {
+    -fx-background-color: rgba(255, 255, 255, 0.45);
+}
+
+.sidebar-nav-scroll .scroll-bar:vertical .increment-button,
+.sidebar-nav-scroll .scroll-bar:vertical .decrement-button,
+.sidebar-nav-scroll .scroll-bar:vertical .increment-arrow,
+.sidebar-nav-scroll .scroll-bar:vertical .decrement-arrow {
+    -fx-background-color: transparent;
+    -fx-padding: 0;
+    -fx-pref-height: 0;
+    -fx-min-height: 0;
+    -fx-max-height: 0;
+    -fx-shape: "";
+}
+
+.toast-card {
+    -fx-background-color: #145b58;
+    -fx-background-radius: 12;
+    -fx-border-radius: 12;
+    -fx-border-color: rgba(255, 255, 255, 0.18);
+    -fx-border-width: 1;
+    -fx-padding: 12 16 12 16;
+    -fx-effect: dropshadow(gaussian, rgba(16, 36, 36, 0.24), 16, 0.2, 0, 4);
+    -fx-max-width: 360;
+}
+
+.toast-card.toast-success {
+    -fx-background-color: #146765;
+}
+
+.toast-card.toast-warning {
+    -fx-background-color: #b46914;
+}
+
+.toast-card.toast-error {
+    -fx-background-color: #b9382c;
+}
+
+.toast-text {
+    -fx-text-fill: #ffffff;
+    -fx-font-size: 13px;
+    -fx-font-weight: 600;
+}
+
+.app-shell .sales-screen .ghost-button.tax-cell-button {
+    -fx-font-size: 13px;
+    -fx-font-weight: 700;
+    -fx-padding: 5 11 5 11;
+    -fx-background-radius: 999;
+    -fx-border-radius: 999;
+    -fx-background-color: #eef5f4;
+    -fx-border-color: #c8dedc;
+    -fx-text-fill: #145b58;
+}
+
+.app-shell .sales-screen .ghost-button.tax-cell-button:hover {
+    -fx-background-color: #dceceb;
 }

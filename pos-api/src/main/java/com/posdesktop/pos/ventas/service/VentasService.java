@@ -71,6 +71,12 @@ public class VentasService {
                     normalizarCantidad(detalleRequest.cantidad()),
                     normalizarDinero(detalleRequest.valorUnitario())
             );
+            var taxes = com.posdesktop.pos.invoicing.domain.SaleTaxes.validate(detalleRequest.tributos());
+            if (!taxes.isEmpty()) {
+                detalle.setTributosJson(new com.posdesktop.pos.facturacion.electronica.fiscal.FiscalJson().write(taxes));
+                detalle.setImpuesto(com.posdesktop.pos.invoicing.domain.SaleTaxes.tax(detalle.getCantidad(),detalle.getPrecioUnitario(),taxes));
+                detalle.recalcularTotales();
+            }
             venta.agregarDetalle(detalle);
         }
 
@@ -224,7 +230,10 @@ public class VentasService {
                 detalle.getCantidad(),
                 detalle.getPrecioUnitario(),
                 detalle.getSubtotal(),
-                detalle.getTotal()
+                detalle.getTotal(),
+                detalle.getTributosJson() == null ? List.of() : java.util.Arrays.asList(new com.posdesktop.pos.facturacion.electronica.fiscal.FiscalJson()
+                        .read(detalle.getTributosJson(),com.posdesktop.pos.invoicing.domain.FiscalInvoice.Tax[].class)),
+                detalle.getImpuesto()
         );
     }
 

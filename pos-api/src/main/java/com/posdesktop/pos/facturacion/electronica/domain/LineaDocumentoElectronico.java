@@ -8,6 +8,14 @@ public record LineaDocumentoElectronico(
         BigDecimal cantidad,
         String unidadMedida,
         BigDecimal precioUnitario,
-        BigDecimal porcentajeIva
+        BigDecimal porcentajeIva,
+        java.util.List<com.posdesktop.pos.invoicing.domain.FiscalInvoice.Tax> tributos
 ) {
+    public LineaDocumentoElectronico(String codigo,
+        String descripcion,
+        BigDecimal cantidad,
+        String unidadMedida,
+        BigDecimal precioUnitario,
+        BigDecimal porcentajeIva) { this(codigo,descripcion,cantidad,unidadMedida,precioUnitario,porcentajeIva,null); }
+
 }
