@@ -106,7 +106,7 @@ public final class PosApiClient {
 
     public record WorkflowConfiguration(boolean enabled,String environment,String paper,boolean automaticEmail){}
     public record WorkflowSettings(WorkflowConfiguration configuration,long version){}
-    public record WorkflowResult(String id,String saleId,String kind,String environment,String state,String phase,String message,String documentId,String submissionId,String paper,boolean canPrint,boolean continueAutomatically,LocalDateTime updatedAt,String number,String customer,BigDecimal total,boolean creditNote){}
+    public record WorkflowResult(String id,String saleId,String kind,String environment,String state,String phase,String message,String documentId,String submissionId,String paper,boolean canPrint,boolean continueAutomatically,LocalDateTime updatedAt,String number,String customer,BigDecimal total,boolean creditNote,String mailStatus,String recipient){}
     public WorkflowSettings consultarFlujoFiscal(){return get("/facturacion/flujo/configuracion",new TypeReference<ApiResponseEnvelope<WorkflowSettings>>(){}).data();}
     public WorkflowSettings guardarFlujoFiscal(WorkflowSettings r){return put("/facturacion/flujo/configuracion",r,new TypeReference<ApiResponseEnvelope<WorkflowSettings>>(){},ELECTRONIC_INVOICE_REQUEST_TIMEOUT).data();}
     public List<WorkflowResult> listarFlujosFiscales(){return get("/facturacion/flujo",new TypeReference<ApiResponseEnvelope<List<WorkflowResult>>>(){}).data();}

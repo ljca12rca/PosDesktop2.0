@@ -6,6 +6,7 @@ import com.posdesktop.pos.facturacion.electronica.delivery.*;
 import com.posdesktop.pos.facturacion.electronica.dian.transport.*;
 import com.posdesktop.pos.modelo.relacional.*;
 import com.posdesktop.pos.repositorio.relacional.DianSubmissionRepository;
+import com.posdesktop.pos.repositorio.relacional.FiscalMailRepository;
 import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -15,9 +16,9 @@ import java.util.*;
 public class FiscalWorkflowService {
     private final FiscalWorkflowTransactions transactions;private final WorkflowDocumentService preparer;private final FiscalSignatureService signatures;
     private final DianTransportTransactions transport;private final DianTransportService dispatch;private final DianTransportSettingsService mode;private final DianSubmissionRepository submissions;
-    private final FiscalMailService mail;private final FiscalDocumentFiles files;private final ContingencyDocumentService contingencies;
-    public FiscalWorkflowService(FiscalWorkflowTransactions transactions,WorkflowDocumentService preparer,FiscalSignatureService signatures,DianTransportTransactions transport,DianTransportService dispatch,DianTransportSettingsService mode,DianSubmissionRepository submissions,FiscalMailService mail,FiscalDocumentFiles files,ContingencyDocumentService contingencies){this.transactions=transactions;this.preparer=preparer;this.signatures=signatures;this.transport=transport;this.dispatch=dispatch;this.mode=mode;this.submissions=submissions;this.mail=mail;this.files=files;this.contingencies=contingencies;}
-    public record Result(UUID id,UUID saleId,String kind,String environment,String state,String phase,String message,UUID documentId,UUID submissionId,String paper,boolean canPrint,boolean continueAutomatically,LocalDateTime updatedAt,String number,String customer,java.math.BigDecimal total,boolean creditNote){}
+    private final FiscalMailService mail;private final FiscalMailRepository mailAttempts;private final FiscalDocumentFiles files;private final ContingencyDocumentService contingencies;
+    public FiscalWorkflowService(FiscalWorkflowTransactions transactions,WorkflowDocumentService preparer,FiscalSignatureService signatures,DianTransportTransactions transport,DianTransportService dispatch,DianTransportSettingsService mode,DianSubmissionRepository submissions,FiscalMailService mail,FiscalMailRepository mailAttempts,FiscalDocumentFiles files,ContingencyDocumentService contingencies){this.transactions=transactions;this.preparer=preparer;this.signatures=signatures;this.transport=transport;this.dispatch=dispatch;this.mode=mode;this.submissions=submissions;this.mail=mail;this.mailAttempts=mailAttempts;this.files=files;this.contingencies=contingencies;}
+    public record Result(UUID id,UUID saleId,String kind,String environment,String state,String phase,String message,UUID documentId,UUID submissionId,String paper,boolean canPrint,boolean continueAutomatically,LocalDateTime updatedAt,String number,String customer,java.math.BigDecimal total,boolean creditNote,String mailStatus,String recipient){}
     public Result invoice(UUID sale,UUID customer){return advance(preparer.startInvoice(sale,customer).getId());}
     public Result adjustment(UUID id){return advance(preparer.startAdjustment(id).getId());}
     public Result contingency(UUID id){return advance(preparer.startContingency(id).getId());}
@@ -78,5 +79,9 @@ public class FiscalWorkflowService {
     }
         var doc=job.getSourceId()==null?null:files.document(job.getSourceId());
         boolean credit=doc!=null&&"DIAN_CREDIT_NOTE_V1".equals(doc.getFormato());
-        return new Result(job.getId(),job.getSaleId(),job.getKind(),job.getEnvironment(),job.getState(),job.getPhase(),job.getMessage(),job.getSignedId()==null?job.getSourceId():job.getSignedId(),job.getSubmissionId(),job.getPaper(),printable,"PENDIENTE".equals(job.getState())||"EN_CURSO".equals(job.getState()),job.getUpdatedAt(),doc==null?"Pendiente":doc.getNumero(),doc==null?"":doc.getClienteNombre(),doc==null?java.math.BigDecimal.ZERO:doc.getTotal(),credit);}
+        UUID targetDocId=job.getSignedId()==null?job.getSourceId():job.getSignedId();
+        var latestMail=targetDocId==null?Optional.<FiscalMailAttempt>empty():mailAttempts.findByDocumentIdOrderByCreatedAtDesc(targetDocId).stream().findFirst();
+        String mailStatus=latestMail.map(FiscalMailAttempt::getState).orElse(job.isSendMail()?"PENDIENTE":(job.getRecipient()!=null&&!job.getRecipient().isBlank()?"NO_SOLICITADO":"SIN_CORREO"));
+        String recipient=latestMail.map(FiscalMailAttempt::getRecipient).orElse(job.getRecipient());
+        return new Result(job.getId(),job.getSaleId(),job.getKind(),job.getEnvironment(),job.getState(),job.getPhase(),job.getMessage(),targetDocId,job.getSubmissionId(),job.getPaper(),printable,"PENDIENTE".equals(job.getState())||"EN_CURSO".equals(job.getState()),job.getUpdatedAt(),doc==null?"Pendiente":doc.getNumero(),doc==null?"":doc.getClienteNombre(),doc==null?java.math.BigDecimal.ZERO:doc.getTotal(),credit,mailStatus,recipient);}
 }

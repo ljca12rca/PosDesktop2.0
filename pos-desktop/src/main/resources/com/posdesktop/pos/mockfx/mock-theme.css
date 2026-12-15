@@ -46,7 +46,8 @@
     -fx-font-size: 15px;
     -fx-font-weight: 700;
     -fx-alignment: center;
-    -fx-padding: 14 22 14 22;
+    -fx-text-alignment: center;
+    -fx-padding: 13 18 13 18;
     -fx-cursor: hand;
 }
 

@@ -32,7 +32,7 @@ public final class DianAttachedDocumentGenerator {
  }catch(RuntimeException e){throw e;}catch(Exception e){throw new IllegalArgumentException("No fue posible construir el contenedor de contingencia.",e);}}
  private String generate(String sourceXml,String responseXml,UUID id,Instant at,Set<String> trusted,boolean official){try{
   var identity=DianDocumentIdentity.read(sourceXml);if(!(official?"1":"2").equals(identity.environment()))throw new IllegalArgumentException("El ambiente del contenedor no coincide con el documento.");
-  var verification=new ApplicationResponseVerifier().verify(responseXml,identity.number(),identity.key(),trusted,at);
+  var verification=new ApplicationResponseVerifier().verifyAllowingExpiredPinned(responseXml,identity.number(),identity.key(),trusted,at);
   if(!verification.signatureValid()||!verification.correlated()||(official&&!verification.trusted())||!"02".equals(verification.responseCode()))throw new IllegalArgumentException("Se requiere ApplicationResponse positivo, íntegro y correlacionado; en producción, también confiable.");
   var original=parse(sourceXml).getDocumentElement();var response=parse(responseXml).getDocumentElement();
   var d=parse("<AttachedDocument xmlns=\"urn:oasis:names:specification:ubl:schema:xsd:AttachedDocument-2\" xmlns:cbc=\""+CBC+"\" xmlns:cac=\""+CAC+"\" xmlns:ext=\""+EXT+"\"/>");var root=d.getDocumentElement();add(root,EXT,"ext:UBLExtensions",null);
