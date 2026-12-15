@@ -12,5 +12,7 @@ public record RegistrarClienteElectronicoRequest(
         String razonSocial,
         String primerNombre, String segundoNombre, String primerApellido, String segundoApellido,
         @Email(message = "El correo del cliente no es válido.") String email,
-        String telefono, String direccion, String ciudadCodigoDane, String departamentoCodigoDane, String paisCodigo
-) { }
+        String telefono, String direccion, String ciudadCodigoDane, String departamentoCodigoDane, String paisCodigo, String responsabilidadesFiscales, String regimenTributario
+) {
+    public RegistrarClienteElectronicoRequest(String tipoIdentificacion, String tipoPersona, String identificacion, String digitoVerificacion, String razonSocial, String primerNombre, String segundoNombre, String primerApellido, String segundoApellido, String email, String telefono, String direccion, String ciudadCodigoDane, String departamentoCodigoDane, String paisCodigo) { this(tipoIdentificacion,tipoPersona,identificacion,digitoVerificacion,razonSocial,primerNombre,segundoNombre,primerApellido,segundoApellido,email,telefono,direccion,ciudadCodigoDane,departamentoCodigoDane,paisCodigo,null,null); }
+ }

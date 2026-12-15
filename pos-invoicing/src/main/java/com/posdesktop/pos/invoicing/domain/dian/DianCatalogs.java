@@ -7,6 +7,9 @@ import java.util.*;
 
 /** Catalogos locales de las tablas XLSX oficiales de la caja FE 1.9 v2026. */
 public final class DianCatalogs {
+    public static final String NO_FISCAL_RESPONSIBILITIES = "R-99-PN";
+    public static final String NO_PARTY_TAX_SCHEME = "ZZ";
+
     private final Map<String, Map<String, String>> tables;
     public DianCatalogs() {
         Map<String, Map<String, String>> values = new HashMap<>();

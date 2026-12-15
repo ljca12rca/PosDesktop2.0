@@ -10,6 +10,14 @@ import java.util.concurrent.*;
 import org.junit.jupiter.api.Test;
 
 class SmtpFiscalMailGatewayTest {
+ @Test void definitiveMailUsesProductionSubjectAndUnmarkedAttachment()throws Exception{
+  try(var server=new LocalSmtpFixture()){
+   var c=new FiscalDeliverySettingsService.Configuration("SMTP","127.0.0.1",server.port(),"LOCAL","","sender@example.test","Empresa",Set.of());
+   new SmtpFiscalMailGateway().send(new FiscalDeliverySettingsService.Credentials(c,0,null),UUID.randomUUID(),"customer@example.test","FE123",new byte[]{80,75,1},true);
+   var message=server.message();assertEquals("Factura electrónica FE123",message.getSubject());var parts=(Multipart)message.getContent();
+   boolean attachment=false;for(int i=0;i<parts.getCount();i++)if(parts.getBodyPart(i).getFileName()!=null){assertEquals("FE123.zip",parts.getBodyPart(i).getFileName());attachment=true;}assertTrue(attachment);
+  }
+ }
  @Test void sendsMimeThroughLocalSmtpWithStableMessageIdAndTestAttachment()throws Exception{
   try(var server=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"));var executor=Executors.newVirtualThreadPerTaskExecutor()){
    server.setSoTimeout(10000);var received=executor.submit(()->{try(var socket=server.accept()){socket.setSoTimeout(10000);var reader=new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.US_ASCII));var writer=new PrintWriter(new OutputStreamWriter(socket.getOutputStream(),StandardCharsets.US_ASCII),true);writer.print("220 localhost test\r\n");writer.flush();StringBuilder data=new StringBuilder();boolean inData=false;for(String line;(line=reader.readLine())!=null;){if(inData){if(line.equals(".")){inData=false;writer.print("250 queued\r\n");writer.flush();}else data.append(line.startsWith("..")?line.substring(1):line).append("\r\n");}else if(line.startsWith("DATA")){writer.print("354 send\r\n");writer.flush();inData=true;}else if(line.startsWith("QUIT")){writer.print("221 bye\r\n");writer.flush();break;}else{writer.print("250 OK\r\n");writer.flush();}}return data.toString();}});

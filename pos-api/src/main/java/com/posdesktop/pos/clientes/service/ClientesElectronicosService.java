@@ -83,6 +83,15 @@ public class ClientesElectronicosService {
         cliente.setDepartamentoCodigoDane(opcional(request.departamentoCodigoDane()));
         String paisCodigo = opcional(request.paisCodigo());
         cliente.setPaisCodigo(paisCodigo == null ? "CO" : paisCodigo.toUpperCase(Locale.ROOT));
+        if (request.responsabilidadesFiscales() != null || request.regimenTributario() != null) {
+            var catalog = new com.posdesktop.pos.invoicing.domain.dian.DianCatalogs();
+            String duties = requerido(request.responsabilidadesFiscales());
+            if (duties.length() > 250) throw new IllegalArgumentException("Responsabilidades fiscales demasiado largas.");
+            for (String duty : duties.split(";", -1)) catalog.require("responsibility", duty);
+            catalog.require("party-tax", requerido(request.regimenTributario()));
+            cliente.setResponsabilidadesFiscales(duties);
+            cliente.setRegimenTributario(request.regimenTributario());
+        }
     }
 
     @Transactional(readOnly = true)
@@ -120,7 +129,8 @@ public class ClientesElectronicosService {
                 cliente.getTipoPersona(), cliente.getIdentificacion(), cliente.getDigitoVerificacion(),
                 cliente.getRazonSocial(), cliente.getPrimerNombre(), cliente.getSegundoNombre(), cliente.getPrimerApellido(),
                 cliente.getSegundoApellido(), cliente.getEmail(), cliente.getTelefono(), cliente.getDireccion(),
-                cliente.getCiudadCodigoDane(), cliente.getDepartamentoCodigoDane(), cliente.getPaisCodigo());
+                cliente.getCiudadCodigoDane(), cliente.getDepartamentoCodigoDane(), cliente.getPaisCodigo(),
+                cliente.getResponsabilidadesFiscales(), cliente.getRegimenTributario());
     }
 
     private void validarReglasDeNaturaleza(

@@ -117,6 +117,9 @@ public final class DianInvoiceDraftGenerator {
         append(legal, "cbc:RegistrationName", value.name());
         identification(append(legal, "cbc:CompanyID", value.identification()), value.identificationType(), value.checkDigit());
         if (prefix != null) append(append(legal, "cac:CorporateRegistrationScheme", null), "cbc:ID", prefix);
+        if (value.email() != null && !value.email().isBlank()) {
+            append(append(party, "cac:Contact", null), "cbc:ElectronicMail", value.email().trim());
+        }
     }
     public static Document parse(String xml) throws Exception {
         var factory = DocumentBuilderFactory.newInstance(); factory.setNamespaceAware(true);

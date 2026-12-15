@@ -57,9 +57,12 @@ public final class DianSoapResponseParser {
                 if(replies.size()==1){
                     var first=replies.getFirst();
                     String firstCode=Objects.toString(text(first,RESPONSE,"StatusCode"),"");
-                    String firstDesc=Objects.toString(text(first,RESPONSE,"StatusDescription"),"").toLowerCase(Locale.ROOT);
+                    String rawDesc=Objects.toString(text(first,RESPONSE,"StatusDescription"),"");
+                    String firstDesc=rawDesc.toLowerCase(Locale.ROOT);
                     if(Set.of("66","90","98").contains(firstCode)||(Set.of("","0").contains(firstCode)&&firstDesc.contains("en proceso de validaci")))
                         return new Reply(State.PENDING,null,firstCode.isEmpty()?null:firstCode,"El documento aun no tiene un resultado final.",errors(first,"ErrorMessage"),null);
+                    if(!rawDesc.isBlank()&&text(first,RESPONSE,"XmlDocumentKey")==null)
+                        return new Reply(State.UNKNOWN,null,firstCode.isEmpty()?null:firstCode,limit(rawDesc,2000),errors(first,"ErrorMessage"),null);
                 }
                 return unknown();
             }

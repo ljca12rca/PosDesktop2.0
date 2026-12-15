@@ -43,6 +43,12 @@ public final class SaleFiscalSnapshotMapper {
             var classification = context.byLineOrder().get(detail.getOrden());
             if (classification == null) throw new InvoiceValidationException("sale.lines", "FISCAL_CLASSIFICATION_REQUIRED",
                     "Cada linea necesita unidad y tratamiento tributario explicitos.");
+            if (detail.getTributosJson() != null) {
+                var stored = java.util.Arrays.asList(new com.posdesktop.pos.facturacion.electronica.fiscal.FiscalJson()
+                        .read(detail.getTributosJson(), FiscalInvoice.Tax[].class));
+                if (!stored.isEmpty() && !stored.equals(classification.taxes())) throw new InvoiceValidationException("sale.lines", "TAX_CLASSIFICATION_CHANGED",
+                        "Los tributos deben coincidir con los guardados en la venta. No reclasifiques una venta ya registrada.");
+            }
             return new FiscalInvoice.Line(detail.getId().toString(), detail.getDescripcion(), detail.getCantidad(),
                     classification.unitCode(), detail.getPrecioUnitario(), detail.getDescuento(), BigDecimal.ZERO, classification.taxes());
         }).toList();

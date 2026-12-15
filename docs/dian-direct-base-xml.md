@@ -1,5 +1,7 @@
 # DIAN directa — base XML, actualizada 2026-10-30
 
+Actualización 2026-12-13: [integración comercial y preparación de producción, puntos 1–4](emision-directa-produccion.md).
+
 **Estado: implementados los incrementos de base y puntos 1–11 del listado de pendientes.**
 Numeracion de migraciones actualizada: ver [compatibilidad con master](migraciones-fiscales-compatibilidad.md).
 Los incrementos posteriores estan en [transporte](dian-transporte-habilitacion.md) y [PDF/entrega](dian-entrega-local.md).

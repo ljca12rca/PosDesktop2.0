@@ -13,7 +13,8 @@ import org.w3c.dom.*;
 /** Construye notas referenciadas, reutilizando calculos, partes y tributos del perfil nacional. */
 public final class DianAdjustmentGenerator {
     private static final String CBC=DianInvoiceDraftGenerator.CBC,CAC=DianInvoiceDraftGenerator.CAC,STS=DianInvoiceDraftGenerator.STS;
-    public record Reference(String number,String cufe,LocalDate date) {
+    public record Reference(String number,String cufe,LocalDate date,String schemeName) {
+        public Reference(String number,String cufe,LocalDate date){this(number,cufe,date,"CUFE-SHA384");}
         public Reference {if(number==null||number.isBlank()||cufe==null||!cufe.matches("[a-fA-F0-9]{96}")||date==null)throw new IllegalArgumentException("La factura requiere numero, CUFE y fecha originales.");}
     }
     public record Draft(String xml,String cude,boolean readyToTransmit) { }
@@ -40,7 +41,7 @@ public final class DianAdjustmentGenerator {
             add(discrepancy,CBC,"cbc:ReferenceID",reference.number());add(discrepancy,CBC,"cbc:ResponseCode",kind.reason());add(discrepancy,CBC,"cbc:Description",observation);
             Element billing=doc.createElementNS(CAC,"cac:BillingReference");root.insertBefore(billing,supplier);
             Element invoice=add(billing,CAC,"cac:InvoiceDocumentReference",null);add(invoice,CBC,"cbc:ID",reference.number());
-            Element sourceUuid=add(invoice,CBC,"cbc:UUID",reference.cufe());sourceUuid.setAttribute("schemeName","CUFE-SHA384");
+            Element sourceUuid=add(invoice,CBC,"cbc:UUID",reference.cufe());if(!java.util.Set.of("CUFE-SHA384","CUDE-SHA384").contains(reference.schemeName()))throw new IllegalArgumentException("Identificador original inválido.");sourceUuid.setAttribute("schemeName",reference.schemeName());
             add(invoice,CBC,"cbc:IssueDate",reference.date().toString());
             var nodes=doc.getElementsByTagNameNS(CAC,"InvoiceLine");var lines=new java.util.ArrayList<Element>();
             for(int i=0;i<nodes.getLength();i++)lines.add((Element)nodes.item(i));

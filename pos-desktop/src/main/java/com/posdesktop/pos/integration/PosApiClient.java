@@ -1,6 +1,7 @@
 package com.posdesktop.pos.integration;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.io.IOException;
@@ -40,7 +41,9 @@ public final class PosApiClient {
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(API_CONNECT_TIMEOUT)
                 .build();
-        this.objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        this.objectMapper = new ObjectMapper()
+                .registerModule(new JavaTimeModule())
+                .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
     }
 
     public static PosApiClient createDefault() {
@@ -100,6 +103,39 @@ public final class PosApiClient {
         return get("/configuracion/dataico", new TypeReference<ApiResponseEnvelope<ConfiguracionDataicoResponse>>() { }).data();
     }
 
+
+    public record WorkflowConfiguration(boolean enabled,String environment,String paper,boolean automaticEmail){}
+    public record WorkflowSettings(WorkflowConfiguration configuration,long version){}
+    public record WorkflowResult(String id,String saleId,String kind,String environment,String state,String phase,String message,String documentId,String submissionId,String paper,boolean canPrint,boolean continueAutomatically,LocalDateTime updatedAt,String number,String customer,BigDecimal total,boolean creditNote){}
+    public WorkflowSettings consultarFlujoFiscal(){return get("/facturacion/flujo/configuracion",new TypeReference<ApiResponseEnvelope<WorkflowSettings>>(){}).data();}
+    public WorkflowSettings guardarFlujoFiscal(WorkflowSettings r){return put("/facturacion/flujo/configuracion",r,new TypeReference<ApiResponseEnvelope<WorkflowSettings>>(){},ELECTRONIC_INVOICE_REQUEST_TIMEOUT).data();}
+    public List<WorkflowResult> listarFlujosFiscales(){return get("/facturacion/flujo",new TypeReference<ApiResponseEnvelope<List<WorkflowResult>>>(){}).data();}
+    public WorkflowResult procesarVentaDian(String sale,String customer){return workflowAction("ventas/"+encode(sale),java.util.Map.of("customerId",customer));}
+    public WorkflowResult procesarAjusteDian(String id){return workflowAction("ajustes/"+encode(id),new EmptyRequest());}
+    public WorkflowResult procesarContingenciaDian(String id){return workflowAction("contingencia/"+encode(id),new EmptyRequest());}
+    public WorkflowResult continuarFlujoFiscal(String id){return workflowAction(encode(id)+"/continuar",new EmptyRequest());}
+    private WorkflowResult workflowAction(String path,Object body){return post("/facturacion/flujo/"+path,body,new TypeReference<ApiResponseEnvelope<WorkflowResult>>(){},ELECTRONIC_INVOICE_REQUEST_TIMEOUT).data();}
+    public record FiscalIncident(String id,String environment,String kind,String issuerNit,LocalDateTime startedAt,LocalDateTime restoredAt,LocalDateTime deadline,LocalDateTime nextCheck,String reference,String evidenceHash,long version){@Override public String toString(){return kind+" | "+environment+" | "+startedAt+" | "+(restoredAt==null?"ACTIVA":"RESTABLECIDA");}}
+    public record DeclareIncident(String requestId,String environment,String kind,LocalDateTime startedAt,String reference,String declarationPdf){}
+    public record RestoreIncident(long version,LocalDateTime restoredAt){}
+    public record ContingencyDocument(String id,String saleId,String number,String code,String state,LocalDateTime deadline,boolean overdue){}
+    public record PaperTranscription(String requestId,String incidentId,String saleId,String customerId,LocalDateTime issuedAt,com.posdesktop.pos.invoicing.domain.FiscalInvoice.Numbering authorization,long number,List<RegistrarDetalleVentaRequest> lines,String payment,BigDecimal received,String paperPdf){}
+    public List<FiscalIncident> listarContingencias(){return get("/facturacion/contingencia",new TypeReference<ApiResponseEnvelope<List<FiscalIncident>>>(){}).data();}
+    public FiscalIncident declararContingencia(DeclareIncident r){return post("/facturacion/contingencia",r,new TypeReference<ApiResponseEnvelope<FiscalIncident>>(){},ELECTRONIC_INVOICE_REQUEST_TIMEOUT).data();}
+    public FiscalIncident restablecerContingencia(String id,RestoreIncident r){return post("/facturacion/contingencia/"+encode(id)+"/restablecer",r,new TypeReference<ApiResponseEnvelope<FiscalIncident>>(){},ELECTRONIC_INVOICE_REQUEST_TIMEOUT).data();}
+    public List<ContingencyDocument> listarDocumentosContingencia(String id){return get("/facturacion/contingencia/"+encode(id)+"/documentos",new TypeReference<ApiResponseEnvelope<List<ContingencyDocument>>>(){}).data();}
+    public ContingencyDocument transcribirPapel(PaperTranscription r){return post("/facturacion/contingencia/papel",r,new TypeReference<ApiResponseEnvelope<ContingencyDocument>>(){},ELECTRONIC_INVOICE_REQUEST_TIMEOUT).data();}
+    public ContingencyDocument convertirContingenciaDian(String source,String incident){return post("/facturacion/contingencia/dian",java.util.Map.of("sourceId",source,"incidentId",incident),new TypeReference<ApiResponseEnvelope<ContingencyDocument>>(){},ELECTRONIC_INVOICE_REQUEST_TIMEOUT).data();}
+
+    public record CertificateTrustConfiguration(String authority,String rootBase64,String issuerBase64,String rootSha256,String issuerSha256,String onacReference,LocalDate accreditationUntil,String identityOid,String identityPrefix,String identityFormat,java.util.Set<String> revocationHosts){}
+    public record CertificateTrustSettings(CertificateTrustConfiguration configuration,long version){}
+    public record CertificateTrustSave(CertificateTrustConfiguration configuration,long version,boolean accreditationReviewed){}
+    public record CertificateTrustReport(String id,boolean passed,String certificateHash,String issuerNit,long policyVersion,java.time.Instant checkedAt,java.time.Instant validUntil,String authority,List<String> chain,List<String> revocationEvidence,List<String> issues){}
+    public record CertificatePreparation(String environment,boolean certificateConfigured,String mode,List<String> pending){}
+    public CertificateTrustSettings consultarConfianzaCertificado(String env){return get("/facturacion/certificados/"+encode(env)+"/configuracion",new TypeReference<ApiResponseEnvelope<CertificateTrustSettings>>(){}).data();}
+    public CertificateTrustSettings guardarConfianzaCertificado(String env,CertificateTrustSave r){return put("/facturacion/certificados/"+encode(env)+"/configuracion",r,new TypeReference<ApiResponseEnvelope<CertificateTrustSettings>>(){},ELECTRONIC_INVOICE_REQUEST_TIMEOUT).data();}
+    public CertificateTrustReport verificarCertificadoFiscal(String env){return post("/facturacion/certificados/"+encode(env)+"/validar",new EmptyRequest(),new TypeReference<ApiResponseEnvelope<CertificateTrustReport>>(){},ELECTRONIC_INVOICE_REQUEST_TIMEOUT).data();}
+    public CertificatePreparation consultarPreparacionCertificado(String env){return get("/facturacion/certificados/"+encode(env)+"/preparacion",new TypeReference<ApiResponseEnvelope<CertificatePreparation>>(){}).data();}
     public FiscalProviderResponse consultarProveedorFiscal() {
         return get("/facturacion/proveedor",new TypeReference<ApiResponseEnvelope<FiscalProviderResponse>>() { }).data();
     }
@@ -160,7 +196,9 @@ public final class PosApiClient {
     public record FiscalMail(String id,String recipient,String mode,String state,String message,String bundleHash,LocalDateTime createdAt){}
     public record FiscalResponseSignature(boolean signatureValid,boolean correlated,boolean trusted,String certificateSha256,String responseCode,List<String> issues){}
     public record FiscalResponseVerification(String submissionId,String mode,FiscalResponseSignature signature){}
-    public record FiscalDeliveryPreparation(String recipient,String mode,List<FiscalMail> history,List<FiscalResponseVerification> responses){}
+    public record FiscalDeliveryPreparation(String recipient,String mode,List<FiscalMail> history,List<FiscalResponseVerification> responses,boolean official,String environment,boolean contingency){
+        public FiscalDeliveryPreparation(String recipient,String mode,List<FiscalMail> history,List<FiscalResponseVerification> responses){this(recipient,mode,history,responses,false,"PRUEBAS",false);}
+    }
     public List<AdjustmentCandidate> buscarFacturasAjuste(String query){return get("/ajustes/facturas?buscar="+encode(query),new TypeReference<ApiResponseEnvelope<List<AdjustmentCandidate>>>(){}).data();}
     public AdjustmentSource consultarOrigenAjuste(String provider,String id){return get("/ajustes/facturas/"+encode(provider)+"/"+encode(id),new TypeReference<ApiResponseEnvelope<AdjustmentSource>>(){},ELECTRONIC_INVOICE_REQUEST_TIMEOUT).data();}
     public AdjustmentQuote revisarAjuste(AdjustmentRequest r){return post("/ajustes/revisar",r,new TypeReference<ApiResponseEnvelope<AdjustmentQuote>>(){},ELECTRONIC_INVOICE_REQUEST_TIMEOUT).data();}
@@ -678,11 +716,9 @@ public final class PosApiClient {
     ) {
     }
 
-    public record RegistrarDetalleVentaRequest(
-            String descripcion,
-            BigDecimal cantidad,
-            BigDecimal valorUnitario
-    ) {
+    public record RegistrarDetalleVentaRequest(String descripcion, BigDecimal cantidad, BigDecimal valorUnitario,
+            List<com.posdesktop.pos.invoicing.domain.FiscalInvoice.Tax> tributos) {
+        public RegistrarDetalleVentaRequest(String descripcion,BigDecimal cantidad,BigDecimal valorUnitario){this(descripcion,cantidad,valorUnitario,null);}
     }
 
     public record DetalleVentaResponse(
@@ -692,8 +728,11 @@ public final class PosApiClient {
             BigDecimal cantidad,
             BigDecimal valorUnitario,
             BigDecimal subtotal,
-            BigDecimal total
+            BigDecimal total,
+            List<com.posdesktop.pos.invoicing.domain.FiscalInvoice.Tax> tributos,
+            BigDecimal impuesto
     ) {
+        public DetalleVentaResponse(String id,int orden,String descripcion,BigDecimal cantidad,BigDecimal valorUnitario,BigDecimal subtotal,BigDecimal total){this(id,orden,descripcion,cantidad,valorUnitario,subtotal,total,List.of(),BigDecimal.ZERO);}
     }
 
     public record VentaRegistradaResponse(
@@ -776,8 +815,10 @@ public final class PosApiClient {
             String direccion,
             String ciudadCodigoDane,
             String departamentoCodigoDane,
-            String paisCodigo
-    ) {
+            String paisCodigo, String responsabilidadesFiscales, String regimenTributario
+) {
+    public RegistrarClienteElectronicoRequest(String tipoIdentificacion, String tipoPersona, String identificacion, String digitoVerificacion, String razonSocial, String primerNombre, String segundoNombre, String primerApellido, String segundoApellido, String email, String telefono, String direccion, String ciudadCodigoDane, String departamentoCodigoDane, String paisCodigo) { this(tipoIdentificacion,tipoPersona,identificacion,digitoVerificacion,razonSocial,primerNombre,segundoNombre,primerApellido,segundoApellido,email,telefono,direccion,ciudadCodigoDane,departamentoCodigoDane,paisCodigo,null,null); }
+
     }
 
     public record EmitirFacturaElectronicaRequest(String clienteId) {
@@ -786,7 +827,11 @@ public final class PosApiClient {
     public record FiscalProviderResponse(String provider,long version,boolean directEmissionEnabled) { }
     public record SaveFiscalProvider(String provider,long version) { }
     public record DianAddress(String street,String cityCode,String cityName,String departmentCode,String departmentName,String countryCode) { }
-    public record DianParty(String identificationType,String identification,String checkDigit,String name,String taxResponsibilities,String taxSchemeId,String taxSchemeName,DianAddress address) { }
+    public record DianParty(String identificationType,String identification,String checkDigit,String name,String email,String taxResponsibilities,String taxSchemeId,String taxSchemeName,DianAddress address) {
+        public DianParty(String identificationType,String identification,String checkDigit,String name,String taxResponsibilities,String taxSchemeId,String taxSchemeName,DianAddress address) {
+            this(identificationType,identification,checkDigit,name,null,taxResponsibilities,taxSchemeId,taxSchemeName,address);
+        }
+    }
     public record DianNumbering(String prefix,String resolution,LocalDate validFrom,LocalDate validUntil,long rangeFrom,long rangeUntil) { }
     public record DianConfiguration(String softwareName,String softwareId,String testSetId,String providerNit,String providerDv,DianParty issuer,String issuerOrganization,DianNumbering numbering,long previewNumber) { }
     public record DianSettingsResponse(String environment,long version,DianConfiguration configuration,boolean technicalKeyConfigured,boolean softwarePinConfigured,boolean certificateConfigured) { }
@@ -799,6 +844,13 @@ public final class PosApiClient {
     public record DianDraftRequest(String customerId,String environment,long configurationVersion,long number,String customerResponsibilities,String customerTaxScheme,
             String paymentForm,String paymentMeans,LocalDate dueDate,List<DianLineClassification> lines,List<Object> adjustments,List<Object> withholdings) { }
     public record DianDraftResult(String id,String number,String state,String xml,String cufe,String hash,boolean readyToTransmit) { }
+    public record DianSequence(boolean configured,long next,long version,String prefix,String resolution,long from,long until,String context) { }
+    public record SaveDianSequence(long next,long version,String context) { }
+    public record ReserveDian(String customerId,String environment,long configurationVersion) { }
+    public DianSequence consultarNumeracionDian(String environment){return get("/facturacion/dian/numeracion/"+encode(environment),new TypeReference<ApiResponseEnvelope<DianSequence>>(){}).data();}
+    public DianSequence guardarNumeracionDian(String environment,long next,long version,String context){return put("/facturacion/dian/numeracion/"+encode(environment),new SaveDianSequence(next,version,context),new TypeReference<ApiResponseEnvelope<DianSequence>>(){}).data();}
+    public DianDraftResult reservarFacturaDian(String sale,String customer,String environment,long version){return post("/facturacion/ventas/"+encode(sale)+"/reservar-dian",new ReserveDian(customer,environment,version),new TypeReference<ApiResponseEnvelope<DianDraftResult>>(){},ELECTRONIC_INVOICE_REQUEST_TIMEOUT).data();}
+    public DianDraftResult corregirFacturaDian(String sale,String customer,long version){return post("/facturacion/ventas/"+encode(sale)+"/corregir-dian",new ReserveDian(customer,"PRODUCCION",version),new TypeReference<ApiResponseEnvelope<DianDraftResult>>(){},ELECTRONIC_INVOICE_REQUEST_TIMEOUT).data();}
     public record FiscalDocumentSummary(String id,String saleId,String customerId,String provider,String purpose,String environment,String number,String customer,BigDecimal total,String state,LocalDateTime createdAt) { }
     public record FiscalEvent(String type,String detail,LocalDateTime createdAt) { }
     public record FiscalDocumentDetail(FiscalDocumentSummary summary,String format,String snapshot,String xml,String hash,List<FiscalEvent> events) { }
@@ -874,8 +926,10 @@ public final class PosApiClient {
             String direccion,
             String ciudadCodigoDane,
             String departamentoCodigoDane,
-            String paisCodigo
-    ) {
+            String paisCodigo, String responsabilidadesFiscales, String regimenTributario
+) {
+    public ClienteElectronicoResponse(String id, String tipoIdentificacion, String tipoPersona, String identificacion, String digitoVerificacion, String razonSocial, String primerNombre, String segundoNombre, String primerApellido, String segundoApellido, String email, String telefono, String direccion, String ciudadCodigoDane, String departamentoCodigoDane, String paisCodigo) { this(id,tipoIdentificacion,tipoPersona,identificacion,digitoVerificacion,razonSocial,primerNombre,segundoNombre,primerApellido,segundoApellido,email,telefono,direccion,ciudadCodigoDane,departamentoCodigoDane,paisCodigo,null,null); }
+
         public String nombreFactura() {
             return razonSocial;
         }

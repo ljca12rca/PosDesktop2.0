@@ -22,7 +22,8 @@ public record DataicoSalePayload(UUID saleId, UUID customerId, String localNumbe
                 customer.getSegundoApellido(), customer.getEmail(), customer.getTelefono(),
                 new DireccionFiscal(customer.getDireccion(), customer.getCiudadCodigoDane(), customer.getDepartamentoCodigoDane(), customer.getPaisCodigo()));
         var document = new DocumentoElectronico(TipoDocumentoElectronico.FACTURA_VENTA, sequence, sale.getFechaVenta().toLocalDate(), config.prefix(), "COP", party,
-                sale.getDetalles().stream().map(d -> new LineaDocumentoElectronico(d.getDescripcion(), d.getDescripcion(), d.getCantidad(), "94", d.getPrecioUnitario(), BigDecimal.ZERO)).toList(),
+                sale.getDetalles().stream().map(d -> new LineaDocumentoElectronico(d.getDescripcion(), d.getDescripcion(), d.getCantidad(), "94", d.getPrecioUnitario(), BigDecimal.ZERO,
+                        d.getTributosJson()==null?null:Arrays.asList(new FiscalJson().read(d.getTributosJson(),com.posdesktop.pos.invoicing.domain.FiscalInvoice.Tax[].class)))).toList(),
                 true, customer.getEmail() != null && !customer.getEmail().isBlank(), new AjustesEmision(config.resolutionNumber(), config.environment(), config.flexible()));
         var details = sale.getDetalles().stream().map(d -> new CommercialLine(d.getOrden(),d.getDescripcion(),d.getCantidad(),d.getPrecioUnitario(),d.getDescuento(),d.getImpuesto(),d.getTotal())).toList();
         String request=new FiscalJson().write(new com.posdesktop.pos.facturacion.electronica.infraestructura.dataico.DataicoInvoiceMapper(config).toRequest(document));

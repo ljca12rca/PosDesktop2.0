@@ -212,7 +212,7 @@ Ensure-Directory $installerInput
 Ensure-Directory $installerDist
 
 Write-Step "Compilando el modulo desktop"
-Invoke-Maven -MavenCmd $mavenCmd -Arguments @("-pl", "pos-desktop", "-am", "clean", "package", "-DskipTests")
+Invoke-Maven -MavenCmd $mavenCmd -Arguments @("-pl", "pos-desktop", "-am", "clean", "install", "-DskipTests")
 
 Write-Step "Copiando dependencias runtime del desktop"
 Invoke-Maven -MavenCmd $mavenCmd -Arguments @("-pl", "pos-desktop", "dependency:copy-dependencies", "-DincludeScope=runtime", "-DoutputDirectory=$installerInput")
@@ -246,6 +246,7 @@ $jpackageArgs = @(
     "--vendor", "ljca12rca",
     "--description", "POS Desktop UI",
     "--copyright", "Copyright 2026",
+    "--jlink-options", "--strip-native-commands --strip-debug --no-man-pages --no-header-files --bind-services",
     "--java-options", "-Dfile.encoding=UTF-8"
 )
 

@@ -15,14 +15,19 @@ import org.springframework.stereotype.Component;
 @Component
 public final class DianHttpGateway implements DianTransportGateway {
     public static final URI HABILITATION=URI.create("https://vpfe-hab.dian.gov.co/WcfDianCustomerServices.svc");
+    public static final URI PRODUCTION=URI.create("https://vpfe.dian.gov.co/WcfDianCustomerServices.svc");
     private final HttpClient http;private final URI endpoint;
     public DianHttpGateway(){this(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NEVER).build(),HABILITATION);}
-    DianHttpGateway(HttpClient http,URI endpoint){if(http.followRedirects()!=HttpClient.Redirect.NEVER||(!HABILITATION.equals(endpoint)&&!("http".equals(endpoint.getScheme())&&LOOPBACK.contains(endpoint.getHost()))))throw new IllegalArgumentException("Destino SOAP no permitido.");this.http=http;this.endpoint=endpoint;}
+    DianHttpGateway(HttpClient http,URI endpoint){if(http.followRedirects()!=HttpClient.Redirect.NEVER||(!HABILITATION.equals(endpoint)&&!PRODUCTION.equals(endpoint)&&!("http".equals(endpoint.getScheme())&&LOOPBACK.contains(endpoint.getHost()))))throw new IllegalArgumentException("Destino SOAP no permitido.");this.http=http;this.endpoint=endpoint;}
     private static final java.util.Set<String> LOOPBACK=java.util.Set.of("127.0.0.1","localhost","[::1]");
     @Override public String mode(){return "HABILITACION";}
     @Override public Response exchange(DianSoapEnvelope.Request request,Context context){
+        return exchangeAt(endpoint,request,context);
+    }
+    Response exchangeAt(URI destination,DianSoapEnvelope.Request request,Context context){
+        if(!destination.equals(endpoint)&&!PRODUCTION.equals(destination))throw new IllegalArgumentException("Destino SOAP no permitido.");
         try{
-            var message=HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(45)).header("Content-Type","application/soap+xml; charset=utf-8; action=\""+request.action()+"\"").header("Accept","application/soap+xml").POST(HttpRequest.BodyPublishers.ofString(request.xml(),StandardCharsets.UTF_8)).build();
+            var message=HttpRequest.newBuilder(destination).timeout(Duration.ofSeconds(45)).header("Content-Type","application/soap+xml; charset=utf-8; action=\""+request.action()+"\"").header("Accept","application/soap+xml").POST(HttpRequest.BodyPublishers.ofString(request.xml(),StandardCharsets.UTF_8)).build();
             var pending=http.sendAsync(message,info->new LimitedBody());
             try{var result=pending.get(45,TimeUnit.SECONDS);return new Response(result.statusCode(),new String(result.body(),StandardCharsets.UTF_8));}
             finally{if(!pending.isDone())pending.cancel(true);}

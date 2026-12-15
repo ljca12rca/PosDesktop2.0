@@ -146,11 +146,13 @@ public class PosDesktopFxApplication extends Application {
     private final Map<String, Supplier<Node>> screenFactories = new LinkedHashMap<>();
     private final StackPane applicationRoot = new StackPane();
     private final StackPane contentHost = new StackPane();
+    private final VBox toastLayer = new VBox(10);
     private final PosApiClient posApiClient = PosApiClient.createDefault();
     private final NumberFormat currencyFormat = createCurrencyFormat();
     private final BooleanProperty apiAvailable = new SimpleBooleanProperty(false);
     private final BooleanProperty apiProbeInProgress = new SimpleBooleanProperty(false);
     private final BooleanProperty electronicInvoicingEnabled = new SimpleBooleanProperty(false);
+    private final BooleanProperty dataicoProviderActive = new SimpleBooleanProperty(false);
     private final ObservableSet<String> facturasElectronicasEnEnvio = FXCollections.observableSet();
     private final PauseTransition apiRetryPause = new PauseTransition(API_RETRY_DELAY);
     private StackPane apiStartupOverlay;
@@ -173,7 +175,13 @@ public class PosDesktopFxApplication extends Application {
         apiStartupOverlay = createApiStartupOverlay();
         Node loginView = createLoginView();
         loginView.disableProperty().bind(apiAvailable.not());
-        applicationRoot.getChildren().setAll(loginView, apiStartupOverlay);
+        toastLayer.setPickOnBounds(false);
+        toastLayer.setMouseTransparent(true);
+        toastLayer.setAlignment(Pos.TOP_RIGHT);
+        toastLayer.setPadding(new Insets(18, 22, 0, 0));
+        toastLayer.setMaxSize(Region.USE_PREF_SIZE, Region.USE_PREF_SIZE);
+        StackPane.setAlignment(toastLayer, Pos.TOP_RIGHT);
+        applicationRoot.getChildren().setAll(loginView, toastLayer, apiStartupOverlay);
 
         Scene scene = new Scene(applicationRoot, initialWidth, initialHeight);
         scene.getStylesheets().add(getClass().getResource("/com/posdesktop/pos/mockfx/mock-theme.css").toExternalForm());
@@ -351,6 +359,7 @@ public class PosDesktopFxApplication extends Application {
 
         String firstScreen = screenFactories.keySet().stream().findFirst().orElse("Acceso");
         showScreen(firstScreen);
+        refreshFiscalProviderState();
         applicationRoot.getChildren().set(0, shell);
         primaryStage.setTitle(APP_TITLE + " | " + authenticatedSession.nombreCompleto());
     }
@@ -361,6 +370,7 @@ public class PosDesktopFxApplication extends Application {
         contentHost.getChildren().clear();
         cachedSalesScreen = null;
         electronicInvoicingEnabled.set(false);
+        dataicoProviderActive.set(false);
         authenticatedSession = null;
         posApiClient.clearSession();
         applicationRoot.getChildren().set(0, createLoginView());
@@ -510,7 +520,10 @@ public class PosDesktopFxApplication extends Application {
             button.setMaxWidth(Double.MAX_VALUE);
             button.setToggleGroup(navigation);
             button.getStyleClass().add("nav-button");
-            if (Set.of("Cierre", "Separados", "Movimientos").contains(key)) {
+            if (Set.of("Facturas electrónicas", "Configuración Dataico", "Documentos fiscales").contains(key)) {
+                button.visibleProperty().bind(dataicoProviderActive);
+                button.managedProperty().bind(button.visibleProperty());
+            } else if (Set.of("Cierre", "Separados", "Movimientos").contains(key)) {
                 button.visibleProperty().bind(electronicInvoicingEnabled.not());
                 button.managedProperty().bind(button.visibleProperty());
             } else if (isElectronicOnlyScreen(key)) {
@@ -557,13 +570,23 @@ public class PosDesktopFxApplication extends Application {
     }
 
     private static boolean isElectronicOnlyScreen(String key) {
-        return key != null && Set.of("Configuración Dataico", "Configuración electrónica", "Documentos fiscales", "Devolución y Anulación").contains(key);
+        return key != null && Set.of("Configuración Dataico", "Configuración electrónica", "Documentos fiscales", "Seguimiento DIAN", "Contingencia", "Devolución y Anulación").contains(key);
     }
+
+    private String fiscalSettingsEnvironment;
 
     private Node createFiscalSettingsScreen() {
         VBox root = createScreenContainer("Configuración electrónica", "Selecciona proveedor y configura DIAN por ambiente.");
-        root.getChildren().add(new com.posdesktop.pos.fiscal.FiscalSettingsPane(posApiClient));
+        root.getChildren().add(new com.posdesktop.pos.fiscal.FiscalSettingsPane(
+                posApiClient, fiscalSettingsEnvironment, environment -> { fiscalSettingsEnvironment = environment; refreshFiscalProviderState(); }));
         return root;
+    }
+
+    private void refreshFiscalProviderState() {
+        if (authenticatedSession == null) return;
+        runAsync(posApiClient::consultarProveedorFiscal,
+                p -> dataicoProviderActive.set(p != null && "DATAICO".equals(p.provider())),
+                e -> {});
     }
 
     private Node createFiscalDocumentsScreen() {
@@ -590,6 +613,9 @@ public class PosDesktopFxApplication extends Application {
             contentHost.getChildren().setAll(wrapContent(createNoAccessScreen()));
             return;
         }
+        if ("Configuración electrónica".equals(currentScreenKey) && !"Configuración electrónica".equals(key)) {
+            refreshFiscalProviderState();
+        }
         currentScreenKey = key;
         if ("Ventas".equals(key)) {
             contentHost.getChildren().setAll(getOrCreateSalesScreen());
@@ -612,17 +638,19 @@ public class PosDesktopFxApplication extends Application {
         if (hasPermission(PERM_MOVIMIENTOS_VIEW)) {
             screenFactories.put("Movimientos", this::createMovementsScreen);
         }
-        if (hasPermission(PERM_FACTURAS_VIEW) && hasPermission(PERM_PROVEEDORES_VIEW)) {
-            screenFactories.put("Facturas", this::createInvoicesScreen);
-        }
         if (hasPermission(PERM_VENTAS_VIEW)) {
             screenFactories.put("Facturas electrónicas", this::createElectronicInvoicesScreen);
             screenFactories.put("Documentos fiscales", this::createFiscalDocumentsScreen);
+            screenFactories.put("Seguimiento DIAN", ()->{VBox root=createScreenContainer("Seguimiento DIAN","Retoma operaciones desde su última etapa guardada.");root.getChildren().add(new com.posdesktop.pos.fiscal.FiscalWorkflowPane(posApiClient,hasPermission(PERM_VENTAS_EDIT)));return root;});
+            screenFactories.put("Contingencia", ()->{VBox root=createScreenContainer("Contingencia","Conserva evidencia y transmite al restablecer el servicio.");boolean admin=authenticatedSession!=null&&authenticatedSession.roles()!=null&&authenticatedSession.roles().contains("ADMIN");root.getChildren().add(new com.posdesktop.pos.fiscal.FiscalContingencyPane(posApiClient,hasPermission(PERM_VENTAS_EDIT),admin));return root;});
             screenFactories.put("Devolución y Anulación", this::createAdjustmentsScreen);
         }
         if (authenticatedSession != null && authenticatedSession.roles() != null && authenticatedSession.roles().contains("ADMIN")) {
             screenFactories.put("Configuración Dataico", this::createDataicoSettingsScreen);
             screenFactories.put("Configuración electrónica", this::createFiscalSettingsScreen);
+        }
+        if (hasPermission(PERM_FACTURAS_VIEW) && hasPermission(PERM_PROVEEDORES_VIEW)) {
+            screenFactories.put("Facturas", this::createInvoicesScreen);
         }
         if (screenFactories.isEmpty()) {
             screenFactories.put("Acceso", this::createNoAccessScreen);
@@ -748,8 +776,10 @@ public class PosDesktopFxApplication extends Application {
         montoRecibidoField.setPromptText("Monto recibido opcional");
         configureCurrencyFormatOnInput(montoRecibidoField);
         ComboBox<String> paymentMethod = createPaymentMethodCombo();
-        Label statusLabel = new Label("API configurada en 8083. Agrega articulos a la tabla para registrar la venta.");
+        Label statusLabel = new Label("");
         statusLabel.getStyleClass().add("card-subtitle");
+        statusLabel.setVisible(false);
+        statusLabel.setManaged(false);
         Label totalLabel = new Label(formatCurrency(context.total().get()));
         totalLabel.getStyleClass().add("amount-main");
         Label changeLabel = new Label("Monto recibido opcional");
@@ -2073,7 +2103,6 @@ public class PosDesktopFxApplication extends Application {
     ) {
         VBox card = createCard("", "");
         card.getStyleClass().add("sales-entry-card");
-        bindSalesStatusVisibility(statusLabel);
         card.pseudoClassStateChanged(ELECTRONIC_INVOICING, electronicInvoicingEnabled.get());
         electronicInvoicingEnabled.addListener((observable, previous, enabled) ->
                 card.pseudoClassStateChanged(ELECTRONIC_INVOICING, enabled));
@@ -2394,7 +2423,10 @@ public class PosDesktopFxApplication extends Application {
                     setSalesStatusInfo(statusLabel, emitirFacturaElectronica
                             ? "Procesando facturación electrónica..."
                             : "Venta " + response.numeroVenta() + " registrada correctamente.");
-                    if (emitirFacturaElectronica) statusLabel.getProperties().put("electronic-status", true);
+                    if (emitirFacturaElectronica) {
+                        statusLabel.getProperties().put("electronic-status", true);
+                        statusLabel.getProperties().put("sale-result-id", response.id());
+                    }
                     focusNewSale(clienteField, valorUnitarioField);
                     if (printReceipt && !emitirFacturaElectronica) {
                         showReceiptPreviewAndPrint(statusLabel.getScene().getWindow(), response);
@@ -2404,17 +2436,14 @@ public class PosDesktopFxApplication extends Application {
                         runAsync(
                                 () -> {
                                     var provider = posApiClient.consultarProveedorFiscal();
-                                    if ("DIAN_DIRECT".equals(provider.provider())) return new ElectronicSaleOutcome(provider.provider(),null);
-                                    return new ElectronicSaleOutcome(provider.provider(),posApiClient.emitirFacturaElectronica(response.id(), customer.id()));
+                                    if ("DIAN_DIRECT".equals(provider.provider())) {
+                                        return new ElectronicSaleOutcome(provider.provider(), null, posApiClient.procesarVentaDian(response.id(), customer.id()));
+                                    }
+                                    return new ElectronicSaleOutcome(provider.provider(), posApiClient.emitirFacturaElectronica(response.id(), customer.id()), null);
                                 },
                                 outcome -> {
                                     if ("DIAN_DIRECT".equals(outcome.provider())) {
-                                        electronicPrint.close();
-                                        setElectronicSalesStatus(statusLabel,"Venta guardada. Completa el borrador DIAN.","status-warning");
-                                        com.posdesktop.pos.fiscal.FiscalDocumentsPane.showDraft(statusLabel.getScene().getWindow(),posApiClient,response,customer.id(),customer.nombreFactura(),draft -> {
-                                            setElectronicSalesStatus(statusLabel,"Borrador DIAN guardado. Sin firma ni envío.","status-warning");
-                                            statusLabel.setTooltip(new Tooltip("Documento " + draft.number() + " · Disponible en Documentos fiscales."));
-                                        });
+                                        finishDirectWorkflow(statusLabel, outcome.workflow(), electronicPrint, 0);
                                         return;
                                     }
                                     var electronicInvoice = outcome.invoice();
@@ -2448,7 +2477,73 @@ public class PosDesktopFxApplication extends Application {
         );
     }
 
-    private record ElectronicSaleOutcome(String provider,PosApiClient.ResultadoFacturaElectronicaResponse invoice) { }
+    private record ElectronicSaleOutcome(String provider,PosApiClient.ResultadoFacturaElectronicaResponse invoice,PosApiClient.WorkflowResult workflow) { }
+
+    private void finishDirectWorkflow(Label statusLabel, PosApiClient.WorkflowResult result, ElectronicPrintRequest print, int polls) {
+        boolean currentSale = showsFiscalResult(statusLabel, result);
+        if (currentSale) {
+            if (polls == 0 || !result.continueAutomatically()) {
+                setElectronicSalesStatus(statusLabel, result.message(),
+                        Set.of("COMPLETO", "SIMULACION_COMPLETA").contains(result.state()) ? "status-success"
+                                : Set.of("BLOQUEADO", "RECHAZADO").contains(result.state()) ? "status-error" : "status-warning");
+            }
+            statusLabel.setTooltip(new Tooltip("Seguimiento DIAN · " + result.id() + " · " + result.phase()));
+        } else {
+            print.close();
+        }
+        if (result.continueAutomatically() && polls < 10) {
+            var pause = new javafx.animation.PauseTransition(javafx.util.Duration.seconds(3));
+            pause.setOnFinished(e -> runAsync(
+                    () -> posApiClient.continuarFlujoFiscal(result.id()),
+                    next -> finishDirectWorkflow(statusLabel, next, print, polls + 1),
+                    error -> {
+                        print.close();
+                        if (showsFiscalResult(statusLabel, result)) {
+                            setElectronicSalesStatus(statusLabel, "Validación pendiente. Revisa Seguimiento DIAN.", "status-warning");
+                        }
+                    }));
+            pause.play();
+            return;
+        }
+        if (!currentSale || !result.canPrint() || !print.getAsBoolean()) {
+            print.close();
+            return;
+        }
+        runAsync(() -> {
+            try {
+                byte[] pdf = posApiClient.descargarArchivoFiscal(result.documentId(), result.paper(), false);
+                var pages = com.posdesktop.pos.integration.FiscalPdfPrinter.renderPreviewPngs(pdf);
+                return new Object[] { pdf, pages };
+            } catch (Exception e) {
+                throw new IllegalArgumentException(e.getMessage(), e);
+            }
+        }, data -> {
+            print.close();
+            if (!print.getAsBoolean()) return;
+            @SuppressWarnings("unchecked")
+            List<byte[]> pages = (List<byte[]>) data[1];
+            Window owner = statusLabel.getScene() == null ? primaryStage : statusLabel.getScene().getWindow();
+            com.posdesktop.pos.fiscal.FiscalUi.showPdfPreview(
+                    owner,
+                    (byte[]) data[0],
+                    pages,
+                    result.number(),
+                    result.paper(),
+                    true,
+                    result.documentId(),
+                    printer -> setElectronicSalesStatus(statusLabel, result.message() + " Enviado a impresión.", "status-success"),
+                    err -> setElectronicSalesStatus(statusLabel, result.message() + " Previsualización disponible; no se detectó impresora.", "status-warning")
+            );
+        }, error -> {
+            print.close();
+            setElectronicSalesStatus(statusLabel, result.message() + " No se pudo cargar el PDF; ábrelo en Seguimiento DIAN.", "status-warning");
+        });
+    }
+
+    private boolean showsFiscalResult(Label statusLabel, PosApiClient.WorkflowResult result) {
+        return electronicInvoicingEnabled.get()
+                && java.util.Objects.equals(statusLabel.getProperties().get("sale-result-id"), result.saleId());
+    }
 
     private void focusNewSale(TextField customerField, TextField unitPriceField) {
         (electronicInvoicingEnabled.get() ? customerField : unitPriceField).requestFocus();
@@ -2572,6 +2667,8 @@ public class PosDesktopFxApplication extends Application {
         setSalesStatusInfo(statusLabel, message);
         if (style != null) statusLabel.getStyleClass().add(style);
         statusLabel.getProperties().put("electronic-status", true);
+        String toastKind = "status-error".equals(style) ? "toast-error" : "status-warning".equals(style) ? "toast-warning" : "toast-success";
+        showToast(message, toastKind);
     }
 
     private void setSalesStatusInfo(Label statusLabel, String message) {
@@ -2592,6 +2689,7 @@ public class PosDesktopFxApplication extends Application {
             statusLabel.getStyleClass().add("status-error");
         }
         statusLabel.setText(message);
+        showToast(message, "toast-error");
     }
 
     private void setSalesStatusSuccess(Label statusLabel, String message) {
@@ -2603,11 +2701,47 @@ public class PosDesktopFxApplication extends Application {
             statusLabel.getStyleClass().add("status-success");
         }
         statusLabel.setText(message);
+        showToast(message, "toast-success");
     }
 
     private void setSalesStatusWarning(Label statusLabel, String message) {
         setSalesStatusInfo(statusLabel, message);
         statusLabel.getStyleClass().add("status-warning");
+        showToast(message, "toast-warning");
+    }
+
+    private String lastToastKey;
+    private long lastToastAtMillis;
+
+    private void showToast(String message, String styleClass) {
+        if (message == null || message.isBlank()) return;
+        String kind = styleClass == null ? "toast-success" : styleClass;
+        String key = kind + "|" + message;
+        long now = System.currentTimeMillis();
+        if (key.equals(lastToastKey) && now - lastToastAtMillis < 12_000) return;
+        lastToastKey = key;
+        lastToastAtMillis = now;
+        Label text = new Label(message);
+        text.getStyleClass().add("toast-text");
+        text.setWrapText(true);
+        HBox toast = new HBox(text);
+        toast.getStyleClass().addAll("toast-card", kind);
+        toast.setOpacity(0);
+        if (toastLayer.getChildren().size() >= 4) {
+            toastLayer.getChildren().removeFirst();
+        }
+        toastLayer.getChildren().add(toast);
+        FadeTransition fadeIn = new FadeTransition(Duration.millis(180), toast);
+        fadeIn.setFromValue(0);
+        fadeIn.setToValue(1);
+        PauseTransition hold = new PauseTransition(Duration.seconds("toast-error".equals(styleClass) ? 5.5 : 4.0));
+        FadeTransition fadeOut = new FadeTransition(Duration.millis(260), toast);
+        fadeOut.setFromValue(1);
+        fadeOut.setToValue(0);
+        fadeOut.setOnFinished(e -> toastLayer.getChildren().remove(toast));
+        fadeIn.setOnFinished(e -> hold.play());
+        hold.setOnFinished(e -> fadeOut.play());
+        fadeIn.play();
     }
 
     private String estadoDianEnMensaje(String estado) {

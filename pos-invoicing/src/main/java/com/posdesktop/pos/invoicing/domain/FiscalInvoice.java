@@ -50,7 +50,11 @@ public record FiscalInvoice(UUID sourceSaleId, String number, OffsetDateTime iss
     }
 
     public record Party(String identificationType, String identification, String checkDigit,
-            String name, String taxResponsibilities, String taxSchemeId, String taxSchemeName, Address address) {
+            String name, String taxResponsibilities, String taxSchemeId, String taxSchemeName, Address address, String email) {
+        public Party(String identificationType, String identification, String checkDigit,
+                String name, String taxResponsibilities, String taxSchemeId, String taxSchemeName, Address address) {
+            this(identificationType, identification, checkDigit, name, taxResponsibilities, taxSchemeId, taxSchemeName, address, null);
+        }
         public Party {
             identificationType = Amounts.text(identificationType, "party.identificationType");
             identification = Amounts.text(identification, "party.identification");

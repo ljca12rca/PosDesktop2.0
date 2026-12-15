@@ -11,6 +11,9 @@ import com.posdesktop.pos.facturacion.electronica.integration.SaleFiscalSnapshot
 import com.posdesktop.pos.facturacion.electronica.adjustments.*;
 import com.posdesktop.pos.facturacion.electronica.dian.transport.*;
 import com.posdesktop.pos.facturacion.electronica.delivery.*;
+import com.posdesktop.pos.facturacion.electronica.contingency.*;
+import com.posdesktop.pos.facturacion.electronica.workflow.*;
+import com.posdesktop.pos.facturacion.electronica.certificates.*;
 import com.posdesktop.pos.invoicing.domain.AdjustmentCalculator;
 import com.posdesktop.pos.invoicing.domain.AdjustmentKind;
 import com.posdesktop.pos.invoicing.domain.FiscalInvoice;
@@ -60,6 +63,8 @@ class FiscalPersistenceTest {
     }
     @AfterAll static void close() {if(context!=null)context.close();}
     @BeforeEach void resetProvider() {
+        jdbc.update("UPDATE fiscal_flujo_configuracion SET datos_json=NULL,version=version+1 WHERE id=1");
+        reset(context.getBean(FiscalCertificateTrustService.class));
         reset(remote); jdbc.update("UPDATE facturacion_configuracion SET proveedor='DATAICO',version=version+1 WHERE id=1");
         jdbc.update("UPDATE dian_transporte_configuracion SET modo='SIMULACION',version=version+1 WHERE id=1");
         jdbc.update("UPDATE fiscal_entrega_configuracion SET datos_json=NULL,secreto_cifrado=NULL,version=version+1 WHERE id=1");reset(context.getBean(FiscalMailGateway.class));
@@ -70,15 +75,19 @@ class FiscalPersistenceTest {
     private static DataSource source() {
         String url=System.getProperty("pos.fiscal.test.url");
         if(!Set.of("jdbc:postgresql://127.0.0.1:55439/posdesktop_fiscal_test","jdbc:postgresql://127.0.0.1:55445/posdesktop_fiscal_test").contains(url))throw new IllegalStateException("Solo base desechable.");
-        return new DriverManagerDataSource(url,"fiscal_test","fiscal_test_only");
+        var source=new DriverManagerDataSource(url,"fiscal_test","fiscal_test_only");var properties=new Properties();properties.setProperty("sslmode","disable");properties.setProperty("connectTimeout","5");properties.setProperty("socketTimeout","15");source.setConnectionProperties(properties);return source;
     }
     @Configuration @EnableTransactionManagement @org.springframework.data.jpa.repository.config.EnableJpaAuditing
     @EnableJpaRepositories(basePackageClasses=FiscalDocumentRepository.class)
     @Import({FiscalJson.class,FiscalSettingsService.class,FiscalEmissionTransactions.class,DataicoFiscalSender.class,
             FacturacionVentaService.class,FiscalDraftService.class,FiscalSignatureService.class,SaleFiscalSnapshotMapper.class,DataicoConfiguracionService.class,
             AdjustmentTransactions.class,AdjustmentService.class,AdjustmentSourceResolver.class,DianTransportTransactions.class,DianTransportService.class,DianTransportSettingsService.class,DianTransportGateways.class,DianSimulationGateway.class,
-            FiscalPdfRenderer.class,FiscalDocumentFiles.class,FiscalContainerService.class,FiscalMailTransactions.class,FiscalMailService.class})
+            FiscalPdfRenderer.class,FiscalDocumentFiles.class,FiscalContainerService.class,FiscalMailTransactions.class,FiscalMailService.class,DianNumberingService.class,DianAcceptanceService.class,
+            FiscalIncidentService.class,ContingencyDocumentService.class,PaperSaleImporter.class,com.posdesktop.pos.cierres.service.CierreDiarioAutoSyncService.class,
+            FiscalWorkflowSettingsService.class,FiscalWorkflowTransactions.class,WorkflowDocumentService.class,FiscalWorkflowService.class,FiscalTrustSettingsService.class,FiscalSignedEvidenceStore.class})
     static class Config {
+        @Bean RevocationGateway revocationGateway(){return mock(RevocationGateway.class);}
+        @Bean FiscalCertificateTrustService certificateTrust(FiscalTrustSettingsService settings,RevocationGateway gateway,FiscalTrustCheckRepository checks,FiscalTrustSettingsRepository policies,FiscalJson json){return spy(new FiscalCertificateTrustService(settings,gateway,checks,policies,json));}
         @Bean DataSource dataSource(){return source();}
         @Bean LocalContainerEntityManagerFactoryBean entityManagerFactory(DataSource source){
             var emf=new LocalContainerEntityManagerFactoryBean();emf.setDataSource(source);emf.setPackagesToScan("com.posdesktop.pos.modelo.relacional");
@@ -107,7 +116,214 @@ class FiscalPersistenceTest {
     private FacturacionVentaService workflow(){return context.getBean(FacturacionVentaService.class);}
     private FiscalSettingsService settings(){return context.getBean(FiscalSettingsService.class);}
     private static ResultadoEmisionDocumento result(DocumentoElectronico doc){return new ResultadoEmisionDocumento("dataico","REMOTE-"+doc.numero(),doc.numero(),"DIAN_ACEPTADO","CUFE-PRUEBA",null,null,"Recibida",null);}
+    private DianNumberingService numbers(){return context.getBean(DianNumberingService.class);}
+    private Sale taxableSale(){
+        var s=seed();String taxes="[{\"treatment\":\"TAXED\",\"schemeId\":\"01\",\"schemeName\":\"IVA\",\"percent\":19}]";
+        jdbc.update("UPDATE detalle_venta SET tributos_json=?,impuesto=19,total=119 WHERE venta_id=?",taxes,s.saleId);
+        jdbc.update("UPDATE ventas SET impuesto_total=19,total=119,medio_pago='TRANSFERENCIA_QR' WHERE id=?",s.saleId);
+        jdbc.update("UPDATE clientes_electronicos SET responsabilidades_fiscales='R-99-PN',regimen_tributario='ZZ' WHERE id=?",s.customerId);return s;
+    }
+    private FiscalSettingsService.DianResponse reservationConfig(String env){
+        var c=configuration();String prefix="N"+UUID.randomUUID().toString().replace("-","").substring(0,9).toUpperCase(Locale.ROOT);
+        var config=new DianConfiguration(c.softwareName(),c.softwareId(),"PRODUCCION".equals(env)?null:c.testSetId(),c.providerNit(),c.providerDv(),c.issuer(),c.issuerOrganization(),new FiscalInvoice.Numbering(prefix,"18760000001",LocalDate.of(2026,1,1),LocalDate.of(2026,12,31),1,100),1);
+        var old=settings().dian(env);return settings().saveDian(env,new FiscalSettingsService.SaveDian(old.version(),config,"test-tech","test-pin",null,null));
+    }
+    @Test void reservationIsConcurrentIdempotentAndUsesPersistedTaxesCustomerAndPayment()throws Exception{
+        var config=reservationConfig("PRUEBAS");var sale=taxableSale();numbers().save("PRUEBAS",new DianNumberingService.Save(20,-1,numbers().get("PRUEBAS").context()));
+        var request=new DianNumberingService.Reserve(sale.customerId,"PRUEBAS",config.version());
+        try(var executor=Executors.newVirtualThreadPerTaskExecutor()){
+            var a=executor.submit(()->numbers().reserve(sale.saleId,request));var b=executor.submit(()->numbers().reserve(sale.saleId,request));
+            var first=a.get(20,TimeUnit.SECONDS);assertEquals(first.id(),b.get(20,TimeUnit.SECONDS).id());assertTrue(first.number().endsWith("20"));
+            var snapshot=context.getBean(FiscalJson.class).read(context.getBean(FiscalDocumentRepository.class).findById(first.id()).orElseThrow().getSnapshotJson(),FiscalDraftService.Snapshot.class);
+            assertEquals(new BigDecimal("19"),snapshot.invoice().lines().getFirst().taxes().getFirst().percent());
+            assertEquals(new BigDecimal("119.00"),snapshot.invoice().declaredPayable());assertEquals("1",snapshot.profile().paymentForm());assertEquals("47",snapshot.invoice().payment().meansCode());
+        }
+        assertEquals(21,numbers().get("PRUEBAS").next());assertThrows(FiscalConflictException.class,()->numbers().reserve(sale.saleId,new DianNumberingService.Reserve(UUID.randomUUID(),"PRUEBAS",config.version())));
+        assertThrows(RuntimeException.class,()->jdbc.update("UPDATE dian_reservas SET numero=99 WHERE id=?","PRUEBAS|"+sale.saleId));
+    }
+    @Test void numberingAppliesDefaultsOnlyWhenLegacySaleHasNoTaxCharged(){
+        var config=reservationConfig("PRUEBAS");var saved=numbers().save("PRUEBAS",new DianNumberingService.Save(100,-1,numbers().get("PRUEBAS").context()));var legacy=seed();
+        var unclassifiedTaxable=taxableSale();
+        jdbc.update("UPDATE detalle_venta SET tributos_json=NULL WHERE venta_id=?",unclassifiedTaxable.saleId);
+        assertThrows(IllegalArgumentException.class,()->numbers().reserve(unclassifiedTaxable.saleId,new DianNumberingService.Reserve(unclassifiedTaxable.customerId,"PRUEBAS",config.version())));
+        assertEquals(100,numbers().get("PRUEBAS").next());
+
+        var document=numbers().reserve(legacy.saleId,new DianNumberingService.Reserve(legacy.customerId,"PRUEBAS",config.version()));
+        var snapshot=context.getBean(FiscalJson.class).read(context.getBean(FiscalDocumentRepository.class).findById(document.id()).orElseThrow().getSnapshotJson(),FiscalDraftService.Snapshot.class);
+        assertEquals("R-99-PN",snapshot.invoice().customer().taxResponsibilities());
+        assertEquals("ZZ",snapshot.invoice().customer().taxSchemeId());
+        assertEquals(FiscalInvoice.Treatment.EXCLUDED,snapshot.invoice().lines().getFirst().taxes().getFirst().treatment());
+        assertEquals(101,numbers().get("PRUEBAS").next());
+        var other=taxableSale();assertThrows(IllegalArgumentException.class,()->numbers().reserve(other.saleId,new DianNumberingService.Reserve(other.customerId,"PRUEBAS",config.version())));
+        assertThrows(FiscalConflictException.class,()->numbers().save("PRUEBAS",new DianNumberingService.Save(100,saved.version(),numbers().get("PRUEBAS").context())));
+        assertThrows(FiscalConflictException.class,()->numbers().save("PRUEBAS",new DianNumberingService.Save(100,numbers().get("PRUEBAS").version(),"otra-resolucion")));
+        assertThrows(RuntimeException.class,()->jdbc.update("UPDATE dian_numeracion SET siguiente=1 WHERE id LIKE ?","PRUEBAS|%|"+config.configuration().numbering().prefix()+"|%"));
+    }
+    @Test void productionReservationBlocksCrossProviderEmissionAndUnacceptedDelivery()throws Exception{
+        try{
+            var config=reservationConfig("PRODUCCION");numbers().save("PRODUCCION",new DianNumberingService.Save(1,-1,numbers().get("PRODUCCION").context()));var sale=taxableSale();
+            var doc=numbers().reserve(sale.saleId,new DianNumberingService.Reserve(sale.customerId,"PRODUCCION",config.version()));
+            assertThrows(FiscalConflictException.class,()->numbers().correct(sale.saleId,new DianNumberingService.Reserve(sale.customerId,"PRODUCCION",config.version())));
+            assertEquals("DIAN_DIRECT",jdbc.queryForObject("SELECT proveedor FROM facturacion_operaciones WHERE venta_id=?",String.class,sale.saleId));
+            assertThrows(FiscalConflictException.class,()->workflow().emitir(sale.saleId,sale.customerId));verifyNoInteractions(remote);
+            var files=context.getBean(FiscalDocumentFiles.class);assertFalse(files.official(doc.id()));assertThrows(IllegalArgumentException.class,()->files.bundle(doc.id(),FiscalPdfRenderer.Paper.A4));
+            assertThrows(IllegalArgumentException.class,()->context.getBean(FiscalMailService.class).send(doc.id(),new FiscalMailService.Request(UUID.randomUUID(),"customer@example.test",FiscalPdfRenderer.Paper.A4)));
+            verifyNoInteractions(context.getBean(FiscalMailGateway.class));
+        }finally{jdbc.update("UPDATE dian_configuraciones SET datos_json=NULL,secretos_cifrados=NULL,version=version+1 WHERE ambiente='PRODUCCION'");}
+    }
+    @Test void definitiveRejectionCanBeCorrectedWithoutReusingOrAllocatingAnotherNumber(){
+        try{
+            var config=reservationConfig("PRODUCCION");numbers().save("PRODUCCION",new DianNumberingService.Save(30,-1,numbers().get("PRODUCCION").context()));var sale=taxableSale();var request=new DianNumberingService.Reserve(sale.customerId,"PRODUCCION",config.version());
+            var original=numbers().reserve(sale.saleId,request);var identity=com.posdesktop.pos.invoicing.infrastructure.transport.DianDocumentIdentity.read(original.xml());
+            var fixture=new com.posdesktop.pos.modelo.relacional.DianSubmission(original.id(),original.id(),"PRODUCCION|PRODUCCION|RECHAZO-TEST|"+identity.number(),"PRODUCCION",config.configuration().issuer().identification(),original.number(),"Invoice",identity.key(),null,"test-reject-"+UUID.randomUUID()+".zip","test.xml",new byte[]{1},"a".repeat(64),"b".repeat(64),"LOCAL_CRYPTOGRAPHIC_ONLY");
+            fixture.finish("RECHAZADO",null,"RECHAZO FICTICIO PARA PRUEBAS",null);context.getBean(DianSubmissionRepository.class).saveAndFlush(fixture);
+            jdbc.update("UPDATE clientes_electronicos SET primer_nombre='Nombre corregido' WHERE id=?",sale.customerId);
+            var corrected=numbers().correct(sale.saleId,request);assertEquals(original.number(),corrected.number());assertNotEquals(original.id(),corrected.id());assertEquals(31,numbers().get("PRODUCCION").next());
+            assertEquals(original.xml(),context.getBean(FiscalDocumentRepository.class).findById(original.id()).orElseThrow().getXml());
+            assertEquals(corrected.id(),numbers().reserve(sale.saleId,request).id());
+            assertFalse(context.getBean(DianNumberReservationRepository.class).isCurrentProductionDocument(original.id()));assertTrue(context.getBean(DianNumberReservationRepository.class).isCurrentProductionDocument(corrected.id()));
+            assertThrows(FiscalConflictException.class,()->numbers().correct(sale.saleId,request));verifyNoInteractions(remote);
+        }finally{jdbc.update("UPDATE dian_configuraciones SET datos_json=NULL,secretos_cifrados=NULL,version=version+1 WHERE ambiente='PRODUCCION'");}
+    }
+    @Test void productionSoapAndDefinitiveBundleAreTestableLocallyWithoutEnablingRealTransmission()throws Exception{
+        try{
+            reservationConfig("PRUEBAS");transportCertificate();var testRow=context.getBean(DianSettingsRepository.class).findById("PRUEBAS").orElseThrow();
+            var secret=context.getBean(FiscalSecretVault.class).decrypt(testRow.getSecretosCifrados(),"PRUEBAS");
+            var config=reservationConfig("PRODUCCION");config=settings().saveDian("PRODUCCION",new FiscalSettingsService.SaveDian(config.version(),config.configuration(),null,null,secret.certificateBase64(),secret.certificatePassword()));
+            numbers().save("PRODUCCION",new DianNumberingService.Save(1,-1,numbers().get("PRODUCCION").context()));var sale=taxableSale();
+            var doc=numbers().reserve(sale.saleId,new DianNumberingService.Reserve(sale.customerId,"PRODUCCION",config.version()));
+            var signed=context.getBean(FiscalSignatureService.class).sign(doc.id());assertFalse(signed.trustVerified());
+            var simulated=transport().prepare(signed.id());assertEquals("PRODUCCION",simulated.getEnvironment());assertNull(simulated.getTestSetId());
+            assertEquals("RECIBIDO",transportService().execute(simulated.getId(),false).getState());transportService().execute(simulated.getId(),true);assertEquals("ACEPTADO",transportService().execute(simulated.getId(),true).getState());
+            var files=context.getBean(FiscalDocumentFiles.class);assertFalse(files.official(signed.id()));
+            var transportSettings=context.getBean(DianTransportSettingsService.class);transportSettings.save(new DianTransportSettingsService.Save("PRODUCCION",transportSettings.get().version()));
+            var real=transport().prepare(signed.id());assertThrows(IllegalArgumentException.class,()->transportService().execute(real.getId(),false));assertTrue(transport().history(real.getId()).isEmpty());
+            // Test fixture only: model a future, fully validated certificate and DIAN response; no HTTP call.
+            // This positive delivery fixture models external trust; real validator cases use an isolated CA in FiscalCertificateIntegrationTest.
+            doAnswer(invocation->{java.util.List<java.security.cert.X509Certificate> chain=invocation.getArgument(0);return new FiscalCertificateTrustService.Report(UUID.randomUUID(),true,com.posdesktop.pos.invoicing.infrastructure.signature.CertificateTrust.hash(chain.getFirst()),invocation.getArgument(2),0,Instant.now(),Instant.now().plusSeconds(60),"FICTICIO SOLO TEST",List.of(),List.of(),List.of());}).when(context.getBean(FiscalCertificateTrustService.class)).require(anyList(),eq("PRODUCCION"),anyString());
+            var acceptedCopy=context.getBean(FiscalSignatureService.class).sign(doc.id());
+            String ar=signedResponseFixture(files.document(acceptedCopy.id()).getXml());var identity=com.posdesktop.pos.invoicing.infrastructure.transport.DianDocumentIdentity.read(files.document(acceptedCopy.id()).getXml());
+            var verification=new com.posdesktop.pos.invoicing.infrastructure.signature.ApplicationResponseVerifier().verify(ar,identity.number(),identity.key(),Set.of(),Instant.now());
+            var delivery=context.getBean(FiscalDeliverySettingsService.class);var initial=delivery.get();var smtp=new FiscalDeliverySettingsService.Configuration("SIMULACION","",587,"STARTTLS","","","Test",Set.of(verification.certificateSha256()));delivery.save(new FiscalDeliverySettingsService.Save(smtp,initial.version(),null));
+            var reply=new com.posdesktop.pos.invoicing.infrastructure.transport.DianSoapResponseParser.Reply(com.posdesktop.pos.invoicing.infrastructure.transport.DianSoapResponseParser.State.ACCEPTED,null,"00","FICTICIO - SOLO TEST",List.of(),ar);
+            var fixture=new com.posdesktop.pos.modelo.relacional.DianSubmission(acceptedCopy.id(),doc.id(),"PRODUCCION|PRODUCCION|FICTICIO|"+identity.number(),"PRODUCCION",real.getIssuerNit(),real.getNumber(),"Invoice",identity.key(),null,"fixture-"+real.getZipName(),real.getXmlName(),real.getZipBytes(),real.getZipHash(),real.getCertificateHash(),"ONAC_CHAIN_AND_REVOCATION_VALIDATED");
+            fixture.finish("ACEPTADO",null,"FICTICIO - SIN ENVIO",context.getBean(FiscalJson.class).write(reply));context.getBean(DianSubmissionRepository.class).saveAndFlush(fixture);
+            assertTrue(files.official(acceptedCopy.id()));boolean container=false;
+            try(var zip=new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(files.bundle(acceptedCopy.id(),FiscalPdfRenderer.Paper.MM80)))){
+                for(java.util.zip.ZipEntry entry;(entry=zip.getNextEntry())!=null;){assertFalse(entry.getName().startsWith("PRUEBAS-"));byte[] bytes=zip.readAllBytes();
+                    if(entry.getName().endsWith("-AttachedDocument.xml")){container=true;String xml=new String(bytes,java.nio.charset.StandardCharsets.UTF_8);assertTrue(com.posdesktop.pos.invoicing.infrastructure.xml.OfflineUblValidator.dian19Container().validate(xml).structurallyValid());assertFalse(xml.contains("SIN VALIDEZ FISCAL"));assertEquals("1",DianInvoiceDraftGenerator.parse(xml).getElementsByTagNameNS(DianInvoiceDraftGenerator.CBC,"ProfileExecutionID").item(0).getTextContent());}
+                }
+            }assertTrue(container);
+            var noteSource=context.getBean(AdjustmentSourceResolver.class).resolve("DIAN_DIRECT",doc.id());
+            String suffix=UUID.randomUUID().toString().replace("-","").substring(0,7).toUpperCase(Locale.ROOT);notes().configure(noteSource,new AdjustmentTransactions.Configure(notes().numbering(noteSource).version(),"C"+suffix,1,"D"+suffix,1));
+            for(var kind:List.of(AdjustmentKind.RETURN,AdjustmentKind.INCREASE)){
+                var note=notes().create(noteSource,noteRequest(noteSource,kind,"1"));assertEquals("PRODUCCION",note.getEnvironment());
+                assertTrue(context.getBean(DianNumberReservationRepository.class).isCurrentProductionDocument(note.getDocumentId()));
+                var signedNote=context.getBean(FiscalSignatureService.class).sign(note.getDocumentId());var packet=transport().prepare(signedNote.id());
+                assertEquals(kind.credit()?"91":"92",packet.getTypeCode());assertThrows(IllegalArgumentException.class,()->transportService().execute(packet.getId(),false));assertTrue(transport().history(packet.getId()).isEmpty());
+            }
+            verifyNoInteractions(remote);
+        }finally{jdbc.update("UPDATE dian_configuraciones SET datos_json=NULL,secretos_cifrados=NULL,version=version+1 WHERE ambiente='PRODUCCION'");}
+    }
+
+    private void setupWorkflow(){reservationConfig("PRUEBAS");numbers().save("PRUEBAS",new DianNumberingService.Save(1,-1,numbers().get("PRUEBAS").context()));}
+    private FiscalIncidentService incidents(){return context.getBean(FiscalIncidentService.class);}
+    private ContingencyDocumentService contingencies(){return context.getBean(ContingencyDocumentService.class);}
+    private FiscalWorkflowService flows(){return context.getBean(FiscalWorkflowService.class);}
+    private String declarationPdf()throws Exception{try(var d=new org.apache.pdfbox.pdmodel.PDDocument();var bytes=new java.io.ByteArrayOutputStream()){d.addPage(new org.apache.pdfbox.pdmodel.PDPage());d.save(bytes);return Base64.getEncoder().encodeToString(bytes.toByteArray());}}
+    private FiscalIncidentService.Summary incident(String kind)throws Exception{return incidents().declare(new FiscalIncidentService.Declare(UUID.randomUUID(),"PRUEBAS",kind,LocalDateTime.of(2026,10,30,8,0),"DIAN".equals(kind)?"https://www.dian.gov.co/aviso-prueba":"DECLARACION FICTICIA Y COMUNICACION SOLO TEST", "FACTURADOR".equals(kind)?declarationPdf():null));}
+    private void closeIncident(FiscalIncidentService.Summary i){if(incidents().history().stream().filter(v->v.id().equals(i.id())).findFirst().orElseThrow().restoredAt()==null)incidents().restore(i.id(),new FiscalIncidentService.Restore(i.version(),FiscalIncidentService.now().withNano(0)));}
+    @Test void completeWorkflowUsesOneReservationAndOnePostAndOneMailRequest()throws Exception{
+        setupWorkflow();transportCertificate();var sale=taxableSale();var options=context.getBean(FiscalWorkflowSettingsService.class);var old=options.get();options.save(new FiscalWorkflowSettingsService.Save(new FiscalWorkflowSettingsService.Configuration(true,"PRUEBAS","MM80",true),old.version()));jdbc.update("UPDATE clientes_electronicos SET email='local-test@example.invalid' WHERE id=?",sale.customerId);
+        var result=flows().invoice(sale.saleId,sale.customerId);assertEquals("SIMULACION_COMPLETA",result.state(),result.message());assertTrue(result.canPrint());assertTrue(result.message().contains("Sin aceptaci"));
+        var replay=flows().invoice(sale.saleId,sale.customerId);assertEquals(result.id(),replay.id());assertEquals(result.documentId(),replay.documentId());
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM dian_reservas WHERE id=?",Integer.class,"PRUEBAS|"+sale.saleId));assertEquals(1,transport().history(result.submissionId()).stream().filter(e->e.getAction().startsWith("Send")).count());
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM fiscal_correos WHERE documento_id=?",Integer.class,result.documentId()));verifyNoInteractions(remote,context.getBean(AdjustmentGateway.class));
+    }
+    @Test void acceptedHabilitationWorkflowCompletesWithoutDeliveringToCustomer() throws Exception {
+        setupWorkflow();
+        transportCertificate();
+        var sale = taxableSale();
+        var source = numbers().reserve(sale.saleId, new DianNumberingService.Reserve(
+                sale.customerId, "PRUEBAS", settings().dian("PRUEBAS").version()));
+        var signed = context.getBean(FiscalSignatureService.class).sign(source.id());
+        var mode = context.getBean(DianTransportSettingsService.class);
+        mode.save(new DianTransportSettingsService.Save("HABILITACION", mode.get().version()));
+        var packet = transport().prepare(signed.id());
+        // Model the persisted result after the transport has verified DIAN's signed response.
+        packet.finish("ACEPTADO", null, "Respuesta de la prueba", null);
+        context.getBean(DianSubmissionRepository.class).saveAndFlush(packet);
+        var preferences = context.getBean(FiscalWorkflowSettingsService.class);
+        preferences.save(new FiscalWorkflowSettingsService.Save(
+                new FiscalWorkflowSettingsService.Configuration(true, "PRUEBAS", "MM80", true), preferences.get().version()));
+        jdbc.update("UPDATE clientes_electronicos SET email='local-test@example.invalid' WHERE id=?", sale.customerId);
+
+        var result = flows().invoice(sale.saleId, sale.customerId);
+
+        assertEquals("COMPLETO", result.state(), result.message());
+        assertEquals(packet.getId(), result.submissionId());
+        assertFalse(result.continueAutomatically());
+        assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM fiscal_correos WHERE documento_id=?",Integer.class,result.documentId()));
+    }
+    @Test void interruptedSignatureResumesSameSourceAndKeepsLeaseExclusive()throws Exception{
+        setupWorkflow();var sale=taxableSale();var row=context.getBean(DianSettingsRepository.class).findById("PRUEBAS").orElseThrow();
+        // Remove only this disposable fixture certificate, preserving PIN and technical key.
+        var vault=context.getBean(FiscalSecretVault.class);var secret=vault.decrypt(row.getSecretosCifrados(),"PRUEBAS");jdbc.update("UPDATE dian_configuraciones SET secretos_cifrados=?,version=version+1 WHERE ambiente='PRUEBAS'",vault.encrypt(new FiscalSecretVault.Secrets("PRUEBAS",secret.technicalKey(),secret.softwarePin(),null,null)));
+        var first=flows().invoice(sale.saleId,sale.customerId);assertEquals("BLOQUEADO",first.state());assertEquals("FIRMAR",first.phase());var source=first.documentId();
+        var tx=context.getBean(FiscalWorkflowTransactions.class);var claim=tx.claim(first.id());assertNotNull(claim.owner());assertNull(tx.claim(first.id()).owner());tx.stop(claim,"BLOQUEADO","fixture");
+        transportCertificate();var resumed=flows().advance(first.id());assertEquals("SIMULACION_COMPLETA",resumed.state(),resumed.message());assertEquals(source,transport().get(resumed.submissionId()).getSourceDocumentId());assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM dian_reservas WHERE id=?",Integer.class,"PRUEBAS|"+sale.saleId));
+    }
+    @Test void paperTranscriptionIsIdempotentKeepsOriginalDateAndUsesSyncAfterRecovery()throws Exception{
+        setupWorkflow();transportCertificate();var sale=taxableSale();var i=incident("FACTURADOR");try{
+            var auth=new FiscalInvoice.Numbering("P"+UUID.randomUUID().toString().substring(0,7),"18760000002",LocalDate.of(2026,1,1),LocalDate.of(2026,12,31),1,100);
+            var request=new ContingencyDocumentService.Paper(UUID.randomUUID(),i.id(),sale.saleId,sale.customerId,LocalDateTime.of(2026,10,30,10,30),auth,12,List.of(),com.posdesktop.pos.modelo.enumeraciones.MedioPagoVenta.EFECTIVO,null,null);
+            var d=contingencies().paper(request);assertEquals(d.id(),contingencies().paper(request).id());assertEquals("03",d.code());assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM ventas WHERE id=?",Integer.class,sale.saleId));
+            var pending=flows().contingency(d.id());assertEquals("ESPERA_RESTABLECIMIENTO",pending.state(),pending.message());assertEquals("PREPARADO",transport().get(pending.submissionId()).getState());assertThrows(FiscalConflictException.class,()->transportService().execute(pending.submissionId(),false));assertTrue(transport().history(pending.submissionId()).isEmpty());
+            var ended=incidents().restore(i.id(),new FiscalIncidentService.Restore(i.version(),FiscalIncidentService.now().withNano(0)));assertEquals(ended.restoredAt().plusHours(48),ended.deadline());
+            var done=flows().advance(pending.id());assertEquals("SIMULACION_COMPLETA",done.state(),done.message());assertEquals("SendBillSync",transport().history(done.submissionId()).getFirst().getAction());assertEquals(1,transport().history(done.submissionId()).size());assertTrue(contingencies().documents(i.id()).getFirst().state().contains("ACEPTADO"));
+            assertThrows(RuntimeException.class,()->jdbc.update("UPDATE fiscal_contingencia_documentos SET number='OTRO' WHERE documento_id=?",d.id()));assertThrows(RuntimeException.class,()->jdbc.update("DELETE FROM fiscal_contingencias WHERE id=?",i.id()));
+        }finally{closeIncident(i);}
+    }
+    @Test void importPaperCreatesExactlyOneHistoricalSaleAndNeverACurrentDaySale()throws Exception{
+        setupWorkflow();var customer=taxableSale().customerId;var i=incident("FACTURADOR");try{
+            var auth=new FiscalInvoice.Numbering("I"+UUID.randomUUID().toString().substring(0,7),"18760000003",LocalDate.of(2026,1,1),LocalDate.of(2026,12,31),1,100);var at=LocalDateTime.of(2026,10,30,11,0);
+            var items=List.of(new com.posdesktop.pos.ventas.api.dto.RegistrarDetalleVentaRequest("PAPEL ORIGINAL",new BigDecimal("2"),new BigDecimal("100"),List.of(new FiscalInvoice.Tax(FiscalInvoice.Treatment.TAXED,"01","IVA",new BigDecimal("19")))));
+            var r=new ContingencyDocumentService.Paper(UUID.randomUUID(),i.id(),null,customer,at,auth,3,items,com.posdesktop.pos.modelo.enumeraciones.MedioPagoVenta.EFECTIVO,new BigDecimal("238"),null);
+            var first=contingencies().paper(r);assertEquals(first.id(),contingencies().paper(r).id());assertEquals(at,jdbc.queryForObject("SELECT fecha_venta FROM ventas WHERE id=?",LocalDateTime.class,first.saleId()));assertEquals(new BigDecimal("238.00"),jdbc.queryForObject("SELECT total FROM ventas WHERE id=?",BigDecimal.class,first.saleId()));
+            assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM ventas WHERE numero_venta=?",Integer.class,"CTG-"+r.requestId().toString().replace("-","")));
+        }finally{closeIncident(i);}
+    }
+    @Test void dianContingencyKeepsCufeBlocksOldPreparedPacketAndDeliversTestContainerWithoutAr()throws Exception{
+        setupWorkflow();transportCertificate();var sale=taxableSale();var original=numbers().reserve(sale.saleId,new DianNumberingService.Reserve(sale.customerId,"PRUEBAS",settings().dian("PRUEBAS").version()));var signed=context.getBean(FiscalSignatureService.class).sign(original.id());var old=transport().prepare(signed.id());var i=incident("DIAN");try{
+            var d=contingencies().dian(original.id(),i.id());assertEquals(d.id(),contingencies().dian(original.id(),i.id()).id());var files=context.getBean(FiscalDocumentFiles.class);assertEquals(com.posdesktop.pos.invoicing.infrastructure.transport.DianDocumentIdentity.read(files.document(original.id()).getXml()).key(),com.posdesktop.pos.invoicing.infrastructure.transport.DianDocumentIdentity.read(files.document(d.id()).getXml()).key());
+            var pending=flows().contingency(d.id());assertEquals("ESPERA_RESTABLECIMIENTO",pending.state(),pending.message());assertFalse(files.contingencyDeliverable(pending.documentId()));
+            boolean container=false;try(var zip=new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(files.bundle(pending.documentId(),FiscalPdfRenderer.Paper.MM80)))){for(java.util.zip.ZipEntry entry;(entry=zip.getNextEntry())!=null;){byte[] bytes=zip.readAllBytes();if(entry.getName().endsWith("-AttachedDocument.xml")){container=true;String xml=new String(bytes,java.nio.charset.StandardCharsets.UTF_8);assertFalse(xml.contains("<ApplicationResponse"));assertTrue(xml.contains("SIN VALIDEZ FISCAL"));assertTrue(com.posdesktop.pos.invoicing.infrastructure.xml.OfflineUblValidator.dian19Container().validate(xml).structurallyValid());}}}assertTrue(container);
+            closeIncident(i);assertThrows(FiscalConflictException.class,()->transportService().execute(old.getId(),false));assertEquals("SIMULACION_COMPLETA",flows().advance(pending.id()).state());
+        }finally{closeIncident(i);}
+    }
+
+    @Test void linkedUnclassifiedSaleRequiresExplicitTreatmentAndNeverChangesCommercialAmounts()throws Exception{
+        setupWorkflow();var sale=seed();jdbc.update("UPDATE clientes_electronicos SET responsabilidades_fiscales='R-99-PN',regimen_tributario='ZZ' WHERE id=?",sale.customerId);var i=incident("FACTURADOR");try{
+            var auth=new FiscalInvoice.Numbering("L"+UUID.randomUUID().toString().substring(0,7),"18760000004",LocalDate.of(2026,1,1),LocalDate.of(2026,12,31),1,100);var at=LocalDateTime.of(2026,10,30,10,30);
+            var line=new com.posdesktop.pos.ventas.api.dto.RegistrarDetalleVentaRequest("ARTICULO ORIGINAL",BigDecimal.ONE,new BigDecimal("100"),List.of(new FiscalInvoice.Tax(FiscalInvoice.Treatment.EXCLUDED,"01","IVA",BigDecimal.ZERO)));
+            var r=new ContingencyDocumentService.Paper(UUID.randomUUID(),i.id(),sale.saleId,sale.customerId,at,auth,7,List.of(line),com.posdesktop.pos.modelo.enumeraciones.MedioPagoVenta.EFECTIVO,null,null);var d=contingencies().paper(r);
+            assertEquals(sale.saleId,d.saleId());assertNull(jdbc.queryForObject("SELECT tributos_json FROM detalle_venta WHERE venta_id=?",String.class,sale.saleId));assertEquals(new BigDecimal("100.00"),jdbc.queryForObject("SELECT total FROM ventas WHERE id=?",BigDecimal.class,sale.saleId));
+        }finally{closeIncident(i);}
+    }
+    @Test void uncertainWorkflowQueriesExistingPacketAndNeverRepeatsPost()throws Exception{
+        setupWorkflow();transportCertificate();var sale=taxableSale();var flow=context.getBean(WorkflowDocumentService.class).startInvoice(sale.saleId,sale.customerId);var tx=context.getBean(FiscalWorkflowTransactions.class);var claim=tx.claim(flow.getId());var raw=context.getBean(WorkflowDocumentService.class).prepare(flow);var signed=context.getBean(FiscalSignatureService.class).sign(raw);var packet=transport().prepare(signed.id());packet.finish("INCIERTO",null,"fixture: respuesta perdida",null);context.getBean(DianSubmissionRepository.class).saveAndFlush(packet);tx.checkpoint(claim,"CONSULTAR",raw,signed.id(),packet.getId());tx.stop(claim,"PENDIENTE","fixture");
+        var done=flows().advance(flow.getId());assertEquals("SIMULACION_COMPLETA",done.state(),done.message());assertEquals(packet.getId(),done.submissionId());assertEquals(0,transport().history(packet.getId()).stream().filter(e->e.getAction().startsWith("Send")).count());assertEquals(2,transport().history(packet.getId()).size());
+    }
+    @Test void activeIncidentPreventsNoteCreationAndProductionRequiresGenuineAcceptance()throws Exception{
+        var source=noteSource();var i=incident("DIAN");try{assertThrows(FiscalConflictException.class,()->notes().create(source,noteRequest(source,AdjustmentKind.RETURN,"1")));}finally{closeIncident(i);}
+        try{var c=reservationConfig("PRODUCCION");numbers().save("PRODUCCION",new DianNumberingService.Save(1,-1,numbers().get("PRODUCCION").context()));var sale=taxableSale();var raw=numbers().reserve(sale.saleId,new DianNumberingService.Reserve(sale.customerId,"PRODUCCION",c.version()));assertThrows(IllegalArgumentException.class,()->context.getBean(AdjustmentSourceResolver.class).resolve("DIAN_DIRECT",raw.id()));}finally{jdbc.update("UPDATE dian_configuraciones SET datos_json=NULL,secretos_cifrados=NULL,version=version+1 WHERE ambiente='PRODUCCION'");}
+    }
     private void accept(){when(remote.emitir(eq("dataico"),any())).thenAnswer(i->result(i.getArgument(1)));}
+    @Test void certificateAuditIsPersistentAndImmutableWithoutInstallingAnyAuthority(){
+        var report=context.getBean(FiscalCertificateTrustService.class).validate(List.of(),"PRUEBAS","860324218");assertFalse(report.passed());assertEquals(report.id(),context.getBean(FiscalCertificateTrustService.class).report(report.id()).id());
+        assertThrows(RuntimeException.class,()->jdbc.update("UPDATE fiscal_certificado_validaciones SET aprobado=TRUE WHERE id=?",report.id()));assertThrows(RuntimeException.class,()->jdbc.update("DELETE FROM fiscal_certificado_validaciones WHERE id=?",report.id()));
+        assertNull(jdbc.queryForObject("SELECT datos_json FROM fiscal_confianza_configuracion WHERE ambiente='PRUEBAS'",String.class));
+    }
 
     @Test void migracionConservaHistorialYProveedorAunqueCambieSeleccion(){
         assertEquals("V24__sugerencias_articulos.sql",jdbc.queryForObject("SELECT script FROM flyway_schema_history WHERE version='24'",String.class));
@@ -331,8 +547,8 @@ class FiscalPersistenceTest {
         assertEquals("PENDIENTE",transportService().execute(packet.getId(),true).getState());assertEquals("SIMULACION",transport().get(packet.getId()).getMode());
         assertEquals("ACEPTADO",transportService().execute(packet.getId(),true).getState());
         assertTrue(transport().history(packet.getId()).get(1).getResponseXml().contains("GetStatusResponse"));
-        var another=context.getBean(FiscalSignatureService.class).sign(source.id());
-        settings.save(new DianTransportSettingsService.Save("SIMULACION",settings.get().version()));assertThrows(FiscalConflictException.class,()->transport().prepare(another.id()));
+        assertThrows(IllegalArgumentException.class,()->context.getBean(FiscalSignatureService.class).sign(source.id()));
+        settings.save(new DianTransportSettingsService.Save("SIMULACION",settings.get().version()));var another=context.getBean(FiscalSignatureService.class).sign(source.id());assertThrows(FiscalConflictException.class,()->transport().prepare(another.id()));
     }
     @Test void certificadoLocalNoPermiteRedRealYVersionDeModoImpideSobrescribir()throws Exception{
         var source=noteSource();transportCertificate();UUID signed=context.getBean(FiscalSignatureService.class).sign(source.id()).id();
@@ -340,7 +556,50 @@ class FiscalPersistenceTest {
         var packet=transport().prepare(signed);assertThrows(IllegalArgumentException.class,()->transportService().execute(packet.getId(),false));assertEquals("PREPARADO",transport().get(packet.getId()).getState());assertTrue(transport().history(packet.getId()).isEmpty());
         var real=context.getBean("habilitationGateway",DianTransportGateway.class);verify(real,never()).exchange(any(),any());
         transport().cancel(packet.getId());assertEquals("CANCELADO",transport().get(packet.getId()).getState());assertThrows(FiscalConflictException.class,()->transport().prepare(signed));
-        var corrected=context.getBean(FiscalSignatureService.class).sign(source.id());assertEquals("PREPARADO",transport().prepare(corrected.id()).getState());
+        assertThrows(IllegalArgumentException.class,()->context.getBean(FiscalSignatureService.class).sign(source.id()));
+        settings.save(new DianTransportSettingsService.Save("SIMULACION",settings.get().version()));var corrected=context.getBean(FiscalSignatureService.class).sign(source.id());settings.save(new DianTransportSettingsService.Save("HABILITACION",settings.get().version()));assertEquals("PREPARADO",transport().prepare(corrected.id()).getState());assertThrows(IllegalArgumentException.class,()->transportService().execute(transport().list(corrected.id()).getFirst().getId(),false));
+    }
+    @Test void reusesSameHabilitationPackageOnlyOnceAfterSecurityFaultAndDocumentNotFound() throws Exception {
+        var source = noteSource();
+        transportCertificate();
+        var mode = context.getBean(DianTransportSettingsService.class);
+        mode.save(new DianTransportSettingsService.Save("HABILITACION", mode.get().version()));
+        var trust = context.getBean(FiscalCertificateTrustService.class);
+        var proof = UUID.randomUUID();
+        doReturn(new FiscalCertificateTrustService.Report(proof,true,null,null,0,Instant.now(),
+                Instant.now().plusSeconds(60),"SOLO PRUEBA",List.of(),List.of(),List.of()))
+                .when(trust).require(anyList(),eq("PRUEBAS"),anyString());
+        doReturn(true).when(trust).current(eq(proof),eq("PRUEBAS"),anyString(),anyString());
+        var signed = context.getBean(FiscalSignatureService.class).sign(source.id());
+        var packet = transport().prepare(signed.id());
+        String fault = """
+                <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>
+                  <s:Fault><s:Code><s:Value>s:Sender</s:Value><s:Subcode>
+                    <s:Value xmlns:a="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd">a:InvalidSecurity</s:Value>
+                  </s:Subcode></s:Code></s:Fault>
+                </s:Body></s:Envelope>
+                """;
+        var refused = new com.posdesktop.pos.invoicing.infrastructure.transport.DianSoapResponseParser.Reply(
+                com.posdesktop.pos.invoicing.infrastructure.transport.DianSoapResponseParser.State.UNKNOWN,
+                null,null,"HTTP 500",List.of(),null);
+        var notFound = new com.posdesktop.pos.invoicing.infrastructure.transport.DianSoapResponseParser.Reply(
+                com.posdesktop.pos.invoicing.infrastructure.transport.DianSoapResponseParser.State.PENDING,
+                null,"66","Documento no encontrado.",List.of(),null);
+
+        var first = transport().claim(packet.getId(),false,proof);
+        assertEquals("INCIERTO",transport().complete(first,"SendTestSetAsync","<request/>",fault,500,refused).getState());
+        assertThrows(FiscalConflictException.class,()->transport().claim(packet.getId(),false,proof));
+        var query = transport().claim(packet.getId(),true,proof);
+        var prepared = transport().complete(query,"GetStatus","<request/>","<response/>",200,notFound);
+        assertEquals(packet.getId(),prepared.getId());
+        assertEquals(packet.getNumber(),prepared.getNumber());
+        assertEquals("PREPARADO",prepared.getState());
+
+        var retry = transport().claim(packet.getId(),false,proof);
+        transport().complete(retry,"SendTestSetAsync","<request/>",fault,500,refused);
+        var secondQuery = transport().claim(packet.getId(),true,proof);
+        assertEquals("PENDIENTE",transport().complete(secondQuery,"GetStatus","<request/>","<response/>",200,notFound).getState());
+        assertThrows(FiscalConflictException.class,()->transport().claim(packet.getId(),false,proof));
     }
     @Test void ajusteDescartadoBloqueaPaqueteYaPreparado()throws Exception{
         var source=noteSource();transportCertificate();var note=notes().create(source,noteRequest(source,AdjustmentKind.RETURN,"1"));var signed=context.getBean(FiscalSignatureService.class).sign(note.getDocumentId());var packet=transport().prepare(signed.id());notes().discard(note.getId());assertThrows(IllegalArgumentException.class,()->transport().claim(packet.getId(),false));

@@ -18,6 +18,9 @@ public record DianDocumentIdentity(String root,String number,String key,String i
         }catch(Exception e){throw new IllegalArgumentException("El XML no tiene una identidad fiscal DIAN verificable.");}
     }
     public String filePrefix(){return switch(root){case "Invoice"->"fv";case "CreditNote"->"nc";default->"nd";};}
+    public static String typeCode(String xml){try{var root=DianInvoiceDraftGenerator.parse(xml).getDocumentElement();return switch(root.getLocalName()){
+        case "Invoice"->child(root,DianInvoiceDraftGenerator.CBC,"InvoiceTypeCode").getTextContent();case "CreditNote"->"91";case "DebitNote"->"92";default->throw new IllegalArgumentException("Tipo fiscal desconocido.");};
+    }catch(Exception e){throw new IllegalArgumentException("No se pudo identificar el tipo fiscal.",e);}}
     private static String value(Element e,String name){return child(e,DianInvoiceDraftGenerator.CBC,name).getTextContent();}
     public static Element child(Element e,String ns,String name){Element found=null;for(Node n=e.getFirstChild();n!=null;n=n.getNextSibling())if(n instanceof Element c&&ns.equals(c.getNamespaceURI())&&name.equals(c.getLocalName())){if(found!=null)throw new IllegalArgumentException("Elemento duplicado.");found=c;}if(found==null)throw new IllegalArgumentException("Elemento requerido ausente: "+name);return found;}
 }

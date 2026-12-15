@@ -37,7 +37,7 @@ class FiscalSignatureServiceTest {
     }
     @Test void missingCertificateNeverCreatesSignedEvidence(){
         var doc=source("DIAN_DIRECT","PRUEBAS","DIAN_INVOICE_V1",null);var row=mock(DianSettings.class);
-        when(settings.lockSettings("PRUEBAS")).thenReturn(Optional.of(row));
+        when(settings.findById("PRUEBAS")).thenReturn(Optional.of(row));
         when(vault.decrypt(null,"PRUEBAS")).thenReturn(new FiscalSecretVault.Secrets("PRUEBAS",null,null,null,null));
         assertThrows(IllegalArgumentException.class,()->service.sign(doc.getId()));verify(documents,never()).saveAndFlush(any());verifyNoInteractions(events);
     }

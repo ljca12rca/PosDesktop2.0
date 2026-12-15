@@ -11,6 +11,8 @@ import org.springframework.web.client.RestClientResponseException;
 
 @Service
 public class AdjustmentService {
+    private com.posdesktop.pos.repositorio.relacional.DianSubmissionRepository submissions;
+    @org.springframework.beans.factory.annotation.Autowired public void submissions(com.posdesktop.pos.repositorio.relacional.DianSubmissionRepository submissions){this.submissions=submissions;}
     private final AdjustmentSourceResolver sources;private final AdjustmentTransactions transactions;private final AdjustmentGateway gateway;private final FiscalJson json;
     public AdjustmentService(AdjustmentSourceResolver sources,AdjustmentTransactions transactions,AdjustmentGateway gateway,FiscalJson json){this.sources=sources;this.transactions=transactions;this.gateway=gateway;this.json=json;}
     public record Line(int order,String description,BigDecimal originalQuantity,BigDecimal available,BigDecimal unitPrice,String taxes) { }
@@ -36,5 +38,6 @@ public class AdjustmentService {
     public AdjustmentTransactions.Numbering numbering(String p,UUID id){return transactions.numbering(sources.resolve(p,id));}
     public AdjustmentTransactions.Numbering configure(String p,UUID id,AdjustmentTransactions.Configure r){return transactions.configure(sources.resolve(p,id),r);}
     private Summary summary(FiscalAdjustmentRecord a){var response=a.getResponse()==null?null:json.read(a.getResponse(),AdjustmentGateway.Result.class);
+        if("DIAN_DIRECT".equals(a.getProvider())&&submissions!=null){var list=submissions.findBySourceDocumentIdOrderByCreatedAtDesc(a.getDocumentId());if(!list.isEmpty()){var packet=list.getFirst();return new Summary(a.getId(),a.getDocumentId(),a.getSourceNumber(),a.getNumber(),a.getProvider(),a.getEnvironment(),a.getKind(),a.getState(),a.getTotal(),a.getCreatedAt(),("SIMULACION".equals(packet.getMode())?"SIMULACION_":"DIAN_")+packet.getState(),null,packet.getMessage());}}
         return new Summary(a.getId(),a.getDocumentId(),a.getSourceNumber(),a.getNumber(),a.getProvider(),a.getEnvironment(),a.getKind(),a.getState(),a.getTotal(),a.getCreatedAt(),response==null?null:response.dianStatus(),response==null?null:response.pdfUrl(),response==null?null:response.message());}
 }

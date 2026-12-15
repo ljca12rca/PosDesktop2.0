@@ -37,6 +37,10 @@ class DianTransportTest {
     @Test void distinguishesPendingRejectedAndTechnicalFault(){
         assertEquals(DianSoapResponseParser.State.PENDING,parser.status(status("98",false,"",FILE,""),"GetStatusZip",KEY,FILE).state());
         assertEquals(DianSoapResponseParser.State.PENDING,parser.status(status("",false,"","","<r:StatusDescription>Batch en proceso de validación.</r:StatusDescription>"),"GetStatusZip",KEY,FILE).state());
+        var acceptedSet=parser.status(soap("<GetStatusZipResponse xmlns=\""+DianSoapResponseParser.WCF+"\"><GetStatusZipResult xmlns:r=\""+DianSoapResponseParser.RESPONSE+"\"><r:DianResponse><r:IsValid>false</r:IsValid><r:StatusCode>2</r:StatusCode><r:StatusDescription>Set de prueba se encuentra Aceptado.</r:StatusDescription></r:DianResponse></GetStatusZipResult></GetStatusZipResponse>"),"GetStatusZip",KEY,FILE);
+        assertEquals(DianSoapResponseParser.State.UNKNOWN,acceptedSet.state());
+        assertEquals("2",acceptedSet.code());
+        assertEquals("Set de prueba se encuentra Aceptado.",acceptedSet.message());
         assertEquals(DianSoapResponseParser.State.REJECTED,parser.status(status("99",false,KEY,FILE,""),"GetStatusZip",KEY,FILE).state());
         assertEquals(DianSoapResponseParser.State.FAULT,parser.upload(soap("<s:Fault><s:Reason><s:Text>Error</s:Text></s:Reason></s:Fault>")).state());
         assertEquals(DianSoapResponseParser.State.UNKNOWN,parser.upload("not XML").state());

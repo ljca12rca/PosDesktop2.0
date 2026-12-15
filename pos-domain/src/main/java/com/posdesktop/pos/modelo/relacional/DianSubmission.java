@@ -14,8 +14,11 @@ public class DianSubmission {
     @Column(name="emisor_nit",nullable=false,length=10) private String issuerNit;
     @Column(name="numero",nullable=false,length=80) private String number;
     @Column(name="tipo_xml",nullable=false,length=20) private String xmlType;
+    @Column(name="codigo_tipo",nullable=false,length=2) private String typeCode="01";
+    public String getTypeCode(){return typeCode;}
+    public void initializeTypeCode(String code){if(!java.util.Set.of("01","03","04","91","92").contains(code))throw new IllegalArgumentException("Tipo fiscal no admitido.");typeCode=code;}
     @Column(name="cufe_cude",nullable=false,length=96) private String documentKey;
-    @Column(name="test_set_id",nullable=false) private UUID testSetId;
+    @Column(name="test_set_id") private UUID testSetId;
     @Column(name="archivo_zip",nullable=false,length=80) private String zipName;
     @Column(name="archivo_xml",nullable=false,length=80) private String xmlName;
     @Column(name="contenido_zip",nullable=false,columnDefinition="bytea") private byte[] zipBytes;
@@ -33,7 +36,7 @@ public class DianSubmission {
     @Version private long version;
     protected DianSubmission(){}
     public DianSubmission(UUID doc,UUID source,String logical,String mode,String nit,String number,String type,String key,UUID setId,String zipName,String xmlName,byte[] bytes,String hash,String certificate,String scope){
-        id=UUID.randomUUID();documentId=doc;sourceDocumentId=source;logicalKey=logical;this.mode=mode;issuerNit=nit;this.number=number;xmlType=type;documentKey=key;testSetId=setId;this.zipName=zipName;this.xmlName=xmlName;zipBytes=bytes.clone();zipHash=hash;certificateHash=certificate;signatureScope=scope;createdAt=updatedAt=LocalDateTime.now();message="Paquete preparado sin enviar.";
+        id=UUID.randomUUID();documentId=doc;sourceDocumentId=source;logicalKey=logical;this.mode=mode;environment=logical.contains("|PRODUCCION|")?"PRODUCCION":"PRUEBAS";issuerNit=nit;this.number=number;xmlType=type;documentKey=key;testSetId=setId;this.zipName=zipName;this.xmlName=xmlName;zipBytes=bytes.clone();zipHash=hash;certificateHash=certificate;signatureScope=scope;createdAt=updatedAt=LocalDateTime.now();message="Paquete preparado sin enviar.";
     }
     public void claim(UUID owner,boolean query){state="EN_CURSO";this.owner=owner;if(query)queries++;updatedAt=LocalDateTime.now();}
     public void finish(String state,String trackId,String message,String response){this.state=state;if(trackId!=null)this.trackId=trackId;this.message=message;this.response=response;owner=null;updatedAt=LocalDateTime.now();}

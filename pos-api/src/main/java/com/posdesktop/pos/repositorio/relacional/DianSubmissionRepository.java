@@ -9,5 +9,7 @@ public interface DianSubmissionRepository extends JpaRepository<DianSubmission,U
     List<DianSubmission> findByDocumentIdOrderByCreatedAtDesc(UUID id);
     List<DianSubmission> findByDocumentIdIn(Collection<UUID> ids);
     boolean existsBySourceDocumentIdAndStateIn(UUID id,Collection<String> states);
+    List<DianSubmission> findBySourceDocumentIdAndMode(UUID id,String mode);
+    List<DianSubmission> findBySourceDocumentIdOrderByCreatedAtDesc(UUID id);
     @Lock(LockModeType.PESSIMISTIC_WRITE) @Query("select e from DianSubmission e where e.id=:id") Optional<DianSubmission> lock(UUID id);
 }

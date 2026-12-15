@@ -77,6 +77,7 @@ public class FiscalDocumentsController {
     private Summary summary(FiscalDocumentRecord doc,String adjustmentState) {
         String state = "BORRADOR".equals(doc.getProposito()) ? (FiscalSignatureService.FORMAT.equals(doc.getFormato()) ? "FIRMADO_LOCAL" : "BORRADOR_SIN_FIRMA") : operations.findById(doc.getVentaId())
                 .map(o -> doc.getId().equals(o.getDocumentoId()) ? o.getEstado() : "NUMERO_RECHAZADO").orElse("SIN_CONFIRMACION");
+        if("FIRMADO_LOCAL".equals(state)&&doc.getSnapshotJson().contains("ONAC_CHAIN_AND_REVOCATION_VALIDATED"))state="FIRMADO_VERIFICADO";
         if(adjustmentState!=null)state=adjustmentState;
         return new Summary(doc.getId(),doc.getVentaId(),doc.getClienteId(),doc.getProveedor(),doc.getProposito(),doc.getAmbiente(),doc.getNumero(),doc.getClienteNombre(),doc.getTotal(),state,doc.getCreadoEn());
     }

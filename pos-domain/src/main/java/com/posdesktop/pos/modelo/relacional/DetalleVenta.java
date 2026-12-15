@@ -66,6 +66,12 @@ public class DetalleVenta extends EntidadAuditable {
     @Column(length = 100)
     private String referenciaExterna;
 
+    @Column(name = "tributos_json", columnDefinition = "text")
+    private String tributosJson;
+
+    public String getTributosJson() { return tributosJson; }
+    public void setTributosJson(String value) { tributosJson = value; }
+
     public static DetalleVenta crearDetalleManual(
             int orden,
             String descripcion,

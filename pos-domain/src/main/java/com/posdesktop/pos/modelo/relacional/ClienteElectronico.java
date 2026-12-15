@@ -16,6 +16,14 @@ import java.util.UUID;
         columnNames = {"tipo_identificacion", "identificacion"}
 ))
 public class ClienteElectronico extends EntidadAuditable {
+    @Column(name="responsabilidades_fiscales", length=250)
+    private String responsabilidadesFiscales;
+    @Column(name="regimen_tributario", length=4)
+    private String regimenTributario;
+    public String getResponsabilidadesFiscales(){return responsabilidadesFiscales;}
+    public void setResponsabilidadesFiscales(String value){responsabilidadesFiscales=value;}
+    public String getRegimenTributario(){return regimenTributario;}
+    public void setRegimenTributario(String value){regimenTributario=value;}
     @Id @GeneratedValue(strategy = GenerationType.UUID) private UUID id;
     @Column(name = "tipo_identificacion", nullable = false, length = 20) private String tipoIdentificacion;
     @Column(name = "tipo_persona", nullable = false, length = 10) private String tipoPersona;
