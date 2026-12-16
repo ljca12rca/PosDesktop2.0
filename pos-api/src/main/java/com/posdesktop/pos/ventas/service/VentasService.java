@@ -43,6 +43,16 @@ public class VentasService {
             VentaRepositorio ventaRepositorio,
             CierreDiarioRepositorio cierreDiarioRepositorio,
             CierreDiarioAutoSyncService cierreDiarioAutoSyncService,
+            @Value("${pos.ventas.local-prefix:VTA}") String localSalesPrefix
+    ) {
+        this(ventaRepositorio, cierreDiarioRepositorio, cierreDiarioAutoSyncService, null, localSalesPrefix);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public VentasService(
+            VentaRepositorio ventaRepositorio,
+            CierreDiarioRepositorio cierreDiarioRepositorio,
+            CierreDiarioAutoSyncService cierreDiarioAutoSyncService,
             SugerenciasArticulosService sugerenciasArticulosService,
             @Value("${pos.ventas.local-prefix:VTA}") String localSalesPrefix
     ) {
@@ -80,12 +90,14 @@ public class VentasService {
             venta.agregarDetalle(detalle);
         }
 
-        // Referencia auxiliar: sigue siendo un detalle manual, sin movimientos de inventario.
+        // Catalogo auxiliar: conservar importes, tributos y tipo MANUAL del detalle.
         // Orden estable para que cajas concurrentes inserten nombres en el mismo orden.
-        venta.getDetalles().stream().sorted(java.util.Comparator.comparing(detalle -> detalle.getDescripcion()
-                        .trim().replaceAll("\\s+", " ").toLowerCase(java.util.Locale.ROOT)))
-                .forEach(detalle -> detalle.setArticulo(sugerenciasArticulosService.aprender(
-                        detalle.getDescripcion(), detalle.getPrecioUnitario())));
+        if (sugerenciasArticulosService != null) {
+            venta.getDetalles().stream().sorted(java.util.Comparator.comparing(detalle -> detalle.getDescripcion()
+                            .trim().replaceAll("\\s+", " ").toLowerCase(java.util.Locale.ROOT)))
+                    .forEach(detalle -> detalle.setArticulo(sugerenciasArticulosService.aprender(
+                            detalle.getDescripcion(), detalle.getPrecioUnitario())));
+        }
         return mapearVenta(guardarVenta(venta, fechaOperacion, cierreDelDia, request.montoRecibido()));
     }
 

@@ -120,10 +120,10 @@ public class PosDesktopFxApplication extends Application {
     private static final DateTimeFormatter DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("dd MMM yyyy HH:mm");
     private static final DateTimeFormatter RECEIPT_DATE_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy");
     private static final DateTimeFormatter RECEIPT_TIME_FORMATTER = DateTimeFormatter.ofPattern("hh:mm a");
-    private static final String RECEIPT_BUSINESS_NAME = "EL MILENASO";
-    private static final String RECEIPT_OWNER_NAME = "FABIOLA VANEGAS";
-    private static final String RECEIPT_ADDRESS = "CARRERA 13#10-17";
-    private static final String RECEIPT_NIT = "NIT. 22058065";
+    private static final String RECEIPT_BUSINESS_NAME = "GRAN MILENAZO DONMATIAS";
+    private static final String RECEIPT_OWNER_NAME = "KELI MONSALVE";
+    private static final String RECEIPT_ADDRESS = "CALLE 28 # 29-18";
+    private static final String RECEIPT_NIT = "NIT. 1.035.833.243-6";
     private static final String RECEIPT_CASHIER = "Caja principal";
     private static final String SALES_PAYMENT_CASH = "EFECTIVO";
     private static final String SALES_PAYMENT_TRANSFER_QR = "TRANSFERENCIA (QR)";

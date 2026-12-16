@@ -84,6 +84,11 @@ public final class PosApiClient {
         }).data();
     }
 
+    public VentaRegistradaResponse consultarVenta(String ventaId) {
+        return get("/ventas/" + encode(ventaId), new TypeReference<ApiResponseEnvelope<VentaRegistradaResponse>>() {
+        }).data();
+    }
+
     public List<SugerenciaArticuloResponse> sugerirArticulos(String texto, BigDecimal precio) {
         String path = "/articulos/sugerencias?q=" + encode(texto == null ? "" : texto);
         if (precio != null) path += "&precio=" + encode(precio.toPlainString());
@@ -91,11 +96,6 @@ public final class PosApiClient {
     }
 
     public record SugerenciaArticuloResponse(String id, String nombre, BigDecimal precioBase) { }
-
-    public VentaRegistradaResponse consultarVenta(String ventaId) {
-        return get("/ventas/" + encode(ventaId), new TypeReference<ApiResponseEnvelope<VentaRegistradaResponse>>() {
-        }).data();
-    }
 
     public ResultadoFacturaElectronicaResponse emitirFacturaElectronica(String ventaId, String clienteId) {
         return post(
